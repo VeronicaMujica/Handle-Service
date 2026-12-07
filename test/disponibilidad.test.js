@@ -5,11 +5,13 @@ const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
 process.env.JWT_SECRET = 'secreto-de-pruebas';
+process.env.REDIS_URL = 'memoria';
 
 const app = require('../src/app');
 const Usuario = require('../src/models/Usuario');
 const Servicio = require('../src/models/Servicio');
 const Disponibilidad = require('../src/models/Disponibilidad');
+const Orden = require('../src/models/Orden');
 const { hashearPassword } = require('../src/utils/password');
 
 let mongo;
@@ -46,7 +48,7 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  await Promise.all([Usuario.deleteMany({}), Servicio.deleteMany({}), Disponibilidad.deleteMany({})]);
+  await Promise.all([Usuario.deleteMany({}), Servicio.deleteMany({}), Disponibilidad.deleteMany({}), Orden.deleteMany({})]);
   const passwordHash = await hashearPassword('clave12345');
 
   [servicio, otroServicio] = await Servicio.create([
@@ -212,4 +214,89 @@ test('solo el propio prestador o un admin registran y cancelan franjas', async (
     .set(bearer(tokenJoao))
     .send({ ...base(), horaInicio: '08:00', horaFin: '09:00' })
     .expect(201);
+});
+
+// ---------- Franjas libres ----------
+const diaMas = (n) => {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+const horaLocal = (n, hora, minuto = 0) => {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  d.setHours(hora, minuto, 0, 0);
+  return d;
+};
+
+async function registrarFranja(token, cuerpo) {
+  const res = await request(app).post('/api/disponibilidad').set(bearer(token)).send(cuerpo);
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return res.body;
+}
+
+test('consulta franjas libres por servicio, zona y rango de fechas', async () => {
+  const s = String(servicio._id);
+  await registrarFranja(tokenJoao, { servicio: s, fecha: diaMas(1), modalidad: 'domicilio', zona: 'Chapinero', horaInicio: '08:00', horaFin: '10:00' });
+  await registrarFranja(tokenJoao, { servicio: s, fecha: diaMas(2), modalidad: 'domicilio', zona: 'Usaquén', horaInicio: '08:00', horaFin: '10:00' });
+  await registrarFranja(tokenJoao, { servicio: s, fecha: diaMas(2), modalidad: 'remoto', horaInicio: '18:00', horaFin: '19:00' });
+  await registrarFranja(tokenJoao, { servicio: s, fecha: diaMas(10), modalidad: 'domicilio', zona: 'Chapinero', horaInicio: '08:00', horaFin: '10:00' });
+  await registrarFranja(tokenMarta, { servicio: s, fecha: diaMas(1), modalidad: 'domicilio', zona: 'Suba', horaInicio: '08:00', horaFin: '10:00' });
+  await registrarFranja(tokenJoao, { servicio: String(otroServicio._id), fecha: diaMas(1), modalidad: 'domicilio', zona: 'Chapinero', horaInicio: '14:00', horaFin: '15:00' });
+
+  const res = await request(app).get(`/api/disponibilidad/libres?servicio=${s}&zona=chapinero&desde=${diaMas(1)}&hasta=${diaMas(3)}`);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual(
+    res.body.map((f) => `${f.dia} ${f.horaInicio} ${f.modalidad} ${f.zona || '-'}`),
+    [`${diaMas(1)} 08:00 domicilio Chapinero`, `${diaMas(2)} 18:00 remoto -`]
+  );
+  assert.equal(res.body[0].prestador.nombre, 'Joao');
+  assert.equal(res.body[0].servicio.nombre, 'Clases de portugués');
+  assert.equal(res.body[0].tarifa, 50000);
+
+  const soloPresencial = await request(app).get(
+    `/api/disponibilidad/libres?servicio=${s}&zona=Chapinero&modalidad=domicilio&desde=${diaMas(1)}&hasta=${diaMas(3)}`
+  );
+  assert.equal(soloPresencial.body.length, 1);
+
+  const sinZona = await request(app).get(`/api/disponibilidad/libres?servicio=${s}&desde=${diaMas(1)}&hasta=${diaMas(3)}`);
+  assert.equal(sinZona.body.length, 4);
+});
+
+test('excluye franjas ocupadas por órdenes, canceladas o de prestadores suspendidos', async () => {
+  const s = String(servicio._id);
+  const fecha = diaMas(1);
+  const [manana8] = await registrarFranja(tokenJoao, { servicio: s, fecha, modalidad: 'domicilio', zona: 'Chapinero', horaInicio: '08:00', horaFin: '10:00' });
+  await registrarFranja(tokenJoao, { servicio: s, fecha, modalidad: 'domicilio', zona: 'Chapinero', horaInicio: '10:00', horaFin: '12:00' });
+  const [tarde] = await registrarFranja(tokenJoao, { servicio: s, fecha, modalidad: 'domicilio', zona: 'Chapinero', horaInicio: '14:00', horaFin: '16:00' });
+  await registrarFranja(tokenMarta, { servicio: s, fecha, modalidad: 'domicilio', zona: 'Suba', horaInicio: '08:00', horaFin: '10:00' });
+
+  const cliente = await Usuario.findOne({ email: 'ana@example.com' });
+  await Orden.create([
+    { cliente: cliente._id, servicio: servicio._id, prestador: joao._id, descripcion: 'Ocupa 8-10', estado: 'agendada', fechaProgramada: horaLocal(1, 9, 30) },
+    { cliente: cliente._id, servicio: servicio._id, prestador: joao._id, descripcion: 'Cancelada', estado: 'cancelada', fechaProgramada: horaLocal(1, 10, 30) },
+  ]);
+  await request(app).delete(`/api/disponibilidad/${tarde._id}`).set(bearer(tokenJoao)).expect(200);
+  await Usuario.updateOne({ _id: marta._id }, { 'perfilPrestador.estado': 'suspendido' });
+
+  const res = await request(app).get(`/api/disponibilidad/libres?servicio=${s}&desde=${fecha}&hasta=${fecha}`);
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.map((f) => `${f.prestador.nombre} ${f.horaInicio}`), ['Joao 10:00']);
+  assert.ok(!res.body.some((f) => f._id === manana8._id));
+});
+
+test('valida los parámetros de la consulta de franjas libres', async () => {
+  const s = String(servicio._id);
+  const casos = [
+    [`desde=${diaMas(1)}&hasta=${diaMas(2)}`, 400], // sin servicio
+    [`servicio=${s}`, 400], // sin rango
+    [`servicio=${s}&desde=${diaMas(3)}&hasta=${diaMas(1)}`, 400],
+    [`servicio=${s}&desde=${diaMas(0)}&hasta=${diaMas(120)}`, 400],
+    [`servicio=${s}&desde=${diaMas(1)}&hasta=${diaMas(2)}&modalidad=avion`, 400],
+    [`servicio=${new mongoose.Types.ObjectId()}&desde=${diaMas(1)}&hasta=${diaMas(2)}`, 404],
+  ];
+  for (const [consulta, esperado] of casos) {
+    const res = await request(app).get(`/api/disponibilidad/libres?${consulta}`);
+    assert.equal(res.status, esperado, `${consulta} -> ${JSON.stringify(res.body)}`);
+  }
 });

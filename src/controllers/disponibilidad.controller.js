@@ -2,8 +2,10 @@ const mongoose = require('mongoose');
 const Disponibilidad = require('../models/Disponibilidad');
 const Usuario = require('../models/Usuario');
 const Servicio = require('../models/Servicio');
+const Orden = require('../models/Orden');
 const { ErrorHttp } = require('../middlewares/errores');
-const { esPropioOAdmin } = require('../middlewares/autenticacion');
+const { esPropioOAdmin, tieneRol } = require('../middlewares/autenticacion');
+const bloqueos = require('../services/bloqueos');
 
 const { aMinutos, HORA } = Disponibilidad;
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
@@ -165,6 +167,178 @@ async function listar(req, res) {
   res.json(franjas);
 }
 
+// Órdenes que ya comprometen el tiempo del prestador en la hora programada.
+const ESTADOS_OCUPAN = ['asignada', 'aceptada', 'agendada', 'en_ejecucion'];
+const MAX_DIAS_RANGO = 90;
+
+// La hora de una orden se lee en la hora local del servidor, igual que se recibe
+// desde el formulario (datetime-local sin zona horaria).
+function claveLocal(fecha) {
+  const d = new Date(fecha);
+  const dia = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return { dia, minutos: d.getHours() * 60 + d.getMinutes() };
+}
+
+// Franjas libres: disponibles, aún no vencidas, de prestadores no suspendidos y sin
+// una orden activa programada dentro de la franja.
+async function libres(req, res) {
+  const { modalidad } = req.query;
+  const servicioId = req.query.servicio || req.query.servicioId;
+  const zona = String(req.query.zona || '').trim();
+
+  if (!mongoose.isValidObjectId(servicioId)) throw new ErrorHttp(400, 'Indica un servicio valido');
+  if (!req.query.desde || !req.query.hasta) {
+    throw new ErrorHttp(400, 'Indica el rango de fechas con "desde" y "hasta" (AAAA-MM-DD)');
+  }
+  const desde = leerFecha(req.query.desde);
+  const hasta = leerFecha(req.query.hasta);
+  if (hasta < desde) throw new ErrorHttp(400, 'La fecha "hasta" debe ser igual o posterior a "desde"');
+  if ((hasta - desde) / 86400000 + 1 > MAX_DIAS_RANGO) {
+    throw new ErrorHttp(400, `El rango de fechas no puede superar ${MAX_DIAS_RANGO} días`);
+  }
+  if (modalidad && !['domicilio', 'remoto', 'local'].includes(modalidad)) {
+    throw new ErrorHttp(400, 'La modalidad debe ser domicilio, remoto o local');
+  }
+
+  const servicio = await Servicio.findById(servicioId);
+  if (!servicio || servicio.estado === 'retirado') {
+    throw new ErrorHttp(404, 'El servicio no existe o fue retirado');
+  }
+
+  const ahora = new Date();
+  const hoy = claveLocal(ahora);
+  const inicio = new Date(Math.max(desde.getTime(), hoyUTC().getTime()));
+
+  const filtro = {
+    servicio: servicio._id,
+    estado: 'disponible',
+    fecha: { $gte: inicio, $lte: hasta },
+  };
+  if (modalidad) filtro.modalidad = modalidad;
+  // Las franjas remotas no dependen de la zona, así que también sirven a quien busca por zona.
+  if (zona) {
+    filtro.$or = modalidad === 'remoto' ? [{ modalidad: 'remoto' }] : [{ zona }, { modalidad: 'remoto' }];
+  }
+
+  const franjas = await Disponibilidad.find(filtro)
+    .collation({ locale: 'es', strength: 1 })
+    .sort({ fecha: 1, horaInicio: 1 })
+    .lean();
+  if (franjas.length === 0) return res.json([]);
+
+  const idsPrestadores = [...new Set(franjas.map((f) => String(f.prestador)))];
+  const [prestadores, ordenes] = await Promise.all([
+    Usuario.find({ _id: { $in: idsPrestadores }, perfilPrestador: { $exists: true } }).lean(),
+    Orden.find({
+      $or: [{ prestador: { $in: idsPrestadores } }, { prestadorId: { $in: idsPrestadores } }],
+      estado: { $in: ESTADOS_OCUPAN },
+      fechaProgramada: {
+        $gte: new Date(inicio.getTime() - 86400000),
+        $lt: new Date(hasta.getTime() + 2 * 86400000),
+      },
+    }).lean(),
+  ]);
+
+  const porPrestador = new Map(prestadores.map((p) => [String(p._id), p]));
+  const ocupado = new Map(); // "prestador|AAAA-MM-DD" -> [minutos]
+  for (const orden of ordenes) {
+    const { dia, minutos } = claveLocal(orden.fechaProgramada);
+    const clave = `${orden.prestador || orden.prestadorId}|${dia}`;
+    ocupado.set(clave, [...(ocupado.get(clave) || []), minutos]);
+  }
+
+  const resultado = [];
+  for (const franja of franjas) {
+    const prestador = porPrestador.get(String(franja.prestador));
+    const perfil = prestador?.perfilPrestador;
+    if (!perfil || perfil.estado === 'suspendido' || ['suspendido', 'bloqueado'].includes(prestador.estado)) continue;
+
+    const dia = franja.fecha.toISOString().slice(0, 10);
+    const inicioMin = aMinutos(franja.horaInicio);
+    const finMin = aMinutos(franja.horaFin);
+    if (dia === hoy.dia && finMin <= hoy.minutos) continue; // ya pasó
+
+    const tomadas = ocupado.get(`${franja.prestador}|${dia}`) || [];
+    if (tomadas.some((m) => m >= inicioMin && m < finMin)) continue;
+
+    const oferta = (perfil.servicios || []).find((s) => String(s._id) === String(servicio._id));
+    resultado.push({
+      ...franja,
+      dia,
+      prestador: {
+        _id: prestador._id,
+        nombre: prestador.nombre,
+        estado: perfil.estado,
+        calificacion: perfil.calificacion || { promedio: 0, total: 0 },
+      },
+      servicio: { _id: servicio._id, nombre: servicio.nombre },
+      tarifa: oferta?.tarifa ?? oferta?.tarifaBase ?? null,
+      unidad: oferta?.unidad,
+    });
+  }
+
+  // Se ocultan las franjas que otro cliente tiene bloqueadas mientras confirma.
+  // Si Redis no responde, la consulta sigue funcionando: la confirmación vuelve a validar el bloqueo.
+  let tomadasPorOtros = new Map();
+  try {
+    tomadasPorOtros = await bloqueos.bloqueadas(resultado.map((f) => f._id));
+  } catch (error) {
+    console.warn('[Disponibilidad] no se pudieron leer los bloqueos:', error.message);
+  }
+  const yo = req.auth?.id;
+  res.json(
+    resultado
+      .filter((f) => !tomadasPorOtros.has(String(f._id)) || tomadasPorOtros.get(String(f._id)) === yo)
+      .map((f) => ({ ...f, bloqueadaPorMi: Boolean(yo) && tomadasPorOtros.get(String(f._id)) === yo }))
+  );
+}
+
+// ---------- Bloqueo temporal (Redis con TTL) ----------
+const finDeFranja = (franja) => {
+  const [h, m] = franja.horaFin.split(':').map(Number);
+  const dia = franja.fecha.toISOString().slice(0, 10);
+  const [a, mes, d] = dia.split('-').map(Number);
+  return new Date(a, mes - 1, d, h, m); // hora local, como las órdenes
+};
+
+async function bloquear(req, res) {
+  const franja = await Disponibilidad.findById(req.params.id);
+  if (!franja) throw new ErrorHttp(404, 'Franja no encontrada');
+  if (franja.estado !== 'disponible') {
+    throw new ErrorHttp(409, `La franja no está disponible (estado: ${franja.estado})`);
+  }
+  if (finDeFranja(franja) <= new Date()) throw new ErrorHttp(409, 'La franja ya pasó');
+  if (String(franja.prestador) === req.auth.id) {
+    throw new ErrorHttp(400, 'No puedes bloquear una franja propia');
+  }
+
+  const bloqueo = await bloqueos.bloquear(franja._id, req.auth.id);
+  const { nuevo, ...datos } = bloqueo;
+  res.status(nuevo ? 201 : 200).json(datos);
+}
+
+async function consultarBloqueo(req, res) {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new ErrorHttp(400, 'Franja no valida');
+  const bloqueo = await bloqueos.consultar(req.params.id);
+  if (!bloqueo) return res.json({ franja: req.params.id, bloqueada: false });
+  const visible = req.auth && (req.auth.id === bloqueo.cliente || tieneRol(req, 'admin'));
+  res.json({
+    franja: bloqueo.franja,
+    bloqueada: true,
+    propia: Boolean(req.auth) && req.auth.id === bloqueo.cliente,
+    segundosRestantes: bloqueo.segundosRestantes,
+    expiraEn: bloqueo.expiraEn,
+    ...(visible ? { cliente: bloqueo.cliente } : {}),
+  });
+}
+
+async function liberarBloqueo(req, res) {
+  if (!mongoose.isValidObjectId(req.params.id)) throw new ErrorHttp(400, 'Franja no valida');
+  const liberado = await bloqueos.liberar(req.params.id, req.auth.id);
+  if (!liberado) throw new ErrorHttp(404, 'No tienes un bloqueo vigente sobre esta franja');
+  res.status(204).end();
+}
+
 async function obtener(req, res) {
   const franja = await Disponibilidad.findById(req.params.id);
   if (!franja) throw new ErrorHttp(404, 'Franja no encontrada');
@@ -181,9 +355,14 @@ async function cancelar(req, res) {
   if (franja.estado === 'reservada') {
     throw new ErrorHttp(409, 'La franja ya está reservada; cancela primero la orden');
   }
+  // Sin Redis nadie puede confirmar (confirmar exige el bloqueo), así que cancelar es seguro.
+  const bloqueo = await bloqueos.consultar(franja._id).catch(() => null);
+  if (bloqueo) {
+    throw new ErrorHttp(409, 'Un cliente está confirmando esta franja; intenta cuando termine el bloqueo');
+  }
   franja.estado = 'cancelada';
   await franja.save();
   res.json(franja);
 }
 
-module.exports = { registrar, listar, obtener, cancelar };
+module.exports = { registrar, listar, libres, obtener, cancelar, bloquear, consultarBloqueo, liberarBloqueo, finDeFranja };

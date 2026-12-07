@@ -192,3 +192,8 @@ dialog .etiquetas { margin-top: 12px; }
 .fila-franja input { width: auto; flex: 1; }
 .fila-franja span { color: var(--gris); }
 [data-campo-zona][hidden] { display: none; }
+#resultadosLibres { margin-top: 10px; max-height: 50vh; overflow-y: auto; }
+#resultadosLibres .vacio { margin-bottom: 0; padding: 24px; }
+.franja-apartada { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--borde); border-radius: var(--radio); margin-bottom: 8px; }
+.franja-apartada .cuenta { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 20px; }
+.franja-apartada .cuenta.urgente { color: #c0392b; }

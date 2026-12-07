@@ -1,6 +1,8 @@
 const Orden = require('../models/Orden');
 const Usuario = require('../models/Usuario');
 const Servicio = require('../models/Servicio');
+const Disponibilidad = require('../models/Disponibilidad');
+const bloqueos = require('../services/bloqueos');
 const { ErrorHttp } = require('../middlewares/errores');
 const { tieneRol } = require('../middlewares/autenticacion');
 
@@ -73,6 +75,7 @@ async function crear(req, res) {
     zona,
     direccion,
     fechaProgramada,
+    franja: idFranja,
   } = req.body;
 
   let idCliente;
@@ -90,23 +93,87 @@ async function crear(req, res) {
     throw new ErrorHttp(400, 'El servicio indicado no existe');
   }
 
-  const orden = await Orden.create({
-    cliente: idCliente,
-    clienteId: idCliente,
-    servicio: idServicio,
-    servicioId: idServicio,
-    descripcion: descripcion || descripcionSolicitud,
-    modalidad,
-    zona,
-    direccion,
-    fechaProgramada,
-    estado: 'solicitada',
-    snapshot: { descripcionSolicitud: descripcion || descripcionSolicitud, modalidad, zona },
-    historialEstados: [
-      { estado: 'solicitada', actor: { tipo: 'cliente', id: idCliente }, nota: 'Orden creada' },
-    ],
-  });
+  const franja = idFranja ? await reservarFranja(req, idFranja, idCliente, idServicio) : null;
+  const datos = franja
+    ? {
+        prestador: franja.prestador,
+        prestadorId: franja.prestador,
+        modalidad: franja.modalidad,
+        zona: franja.zona || zona,
+        fechaProgramada: inicioDeFranja(franja),
+      }
+    : { modalidad, zona, fechaProgramada };
+
+  let orden;
+  try {
+    orden = await Orden.create({
+      cliente: idCliente,
+      clienteId: idCliente,
+      servicio: idServicio,
+      servicioId: idServicio,
+      descripcion: descripcion || descripcionSolicitud,
+      direccion,
+      ...datos,
+      franja: franja?._id || null,
+      estado: 'solicitada',
+      snapshot: {
+        descripcionSolicitud: descripcion || descripcionSolicitud,
+        modalidad: datos.modalidad,
+        zona: datos.zona,
+      },
+      historialEstados: [
+        {
+          estado: 'solicitada',
+          actor: { tipo: 'cliente', id: idCliente },
+          nota: franja ? `Orden creada para la franja ${franja.horaInicio}-${franja.horaFin}` : 'Orden creada',
+        },
+      ],
+    });
+  } catch (error) {
+    // Si la orden no se pudo crear, la franja vuelve a quedar disponible.
+    if (franja) await Disponibilidad.updateOne({ _id: franja._id, estado: 'reservada' }, { estado: 'disponible' });
+    throw error;
+  }
+
+  // El bloqueo ya cumplió su función: la franja quedó reservada en MongoDB.
+  if (franja) await bloqueos.liberar(franja._id, idCliente).catch(() => {});
   res.status(201).json(orden);
+}
+
+function inicioDeFranja(franja) {
+  const [a, m, d] = franja.fecha.toISOString().slice(0, 10).split('-').map(Number);
+  const [h, min] = franja.horaInicio.split(':').map(Number);
+  return new Date(a, m - 1, d, h, min); // hora local, como el formulario de la orden
+}
+
+// Confirmar: la franja debe estar bloqueada por este cliente (bloqueo vigente en Redis)
+// y seguir disponible; se marca como reservada de forma atómica.
+async function reservarFranja(req, idFranja, idCliente, idServicio) {
+  const franja = await Disponibilidad.findById(idFranja);
+  if (!franja) throw new ErrorHttp(404, 'La franja indicada no existe');
+  if (String(franja.servicio) !== String(idServicio)) {
+    throw new ErrorHttp(400, 'La franja no corresponde al servicio de la orden');
+  }
+
+  const bloqueo = await bloqueos.consultar(franja._id);
+  const dueno = bloqueo?.cliente;
+  const permitido = dueno === String(idCliente) || (esAdmin(req) && dueno === req.auth.id);
+  if (!permitido) {
+    throw new ErrorHttp(
+      409,
+      bloqueo
+        ? 'Otro cliente está confirmando esta franja'
+        : 'El bloqueo de la franja no existe o expiró (10 minutos); vuelve a seleccionarla'
+    );
+  }
+
+  const reservada = await Disponibilidad.findOneAndUpdate(
+    { _id: franja._id, estado: 'disponible' },
+    { estado: 'reservada' },
+    { returnDocument: 'after' }
+  );
+  if (!reservada) throw new ErrorHttp(409, 'La franja ya no está disponible');
+  return reservada;
 }
 
 async function listar(req, res) {
@@ -227,6 +294,10 @@ async function cambiarEstado(req, res) {
       razon,
       penalizacion: penalizacion ?? calcularPenalizacion(orden),
     };
+  }
+  // Al cancelar, la franja reservada vuelve a ofrecerse.
+  if (estado === 'cancelada' && orden.franja) {
+    await Disponibilidad.updateOne({ _id: orden.franja, estado: 'reservada' }, { estado: 'disponible' });
   }
   if (estado === 'calificada') await registrarCalificacion(orden, puntaje, comentario);
 

@@ -6,6 +6,7 @@ Plataforma para contratar servicios comunes y poco comunes. API REST con Node.js
 
 - Node.js 20 o superior
 - MongoDB: instalado localmente, en Docker (`docker compose up -d`) o en MongoDB Atlas
+- Redis (para bloquear franjas mientras el cliente confirma): `docker compose up -d` lo levanta en el puerto 6379. Sin Redis se puede usar `REDIS_URL=memoria` en el `.env` (solo un proceso; los bloqueos se pierden al reiniciar).
 
 ## Puesta en marcha
 
@@ -68,7 +69,7 @@ no romper clientes existentes (`activa` ↔ `estado`, `esInusual` ↔ `inusual`,
 | `usuarios` | `_id`, `nombre`, `email` (único), `passwordHash`, `roles[]`, `estado` (`activo`/`suspendido`/`bloqueado`), `direcciones[]`, `ciudad`, `zona`, `caracterizacion`, `idiomas[]`, `habilidades[]` y `perfilPrestador` opcional. |
 | `perfilPrestador` (embebido) | `documento`, `zonasCobertura[]`, `modalidades[]`, `servicios[]` (`_id`, `nombre`, `categoria`, `tarifa`), `certificaciones[]` (`nombre`, `institucion`, `fechaEmision`, `fechaVencimiento`, `vigente` — RF-32), `calificacion` (`promedio`, `total`). |
 | `disponibilidades` | `_id`, `prestador`, `servicio`, `fecha` (día, a medianoche UTC), `horaInicio`/`horaFin` (`HH:mm`), `modalidad` (`domicilio`/`remoto`/`local`), `zona` (obligatoria salvo en remoto), `estado` (`disponible`/`reservada`/`cancelada`), `snapshot` (nombrePrestador, nombreServicio). |
-| `ordenes` | `_id`, `cliente`, `servicio`, `prestador`, `estado`, `snapshot` (nombreCliente, nombrePrestador, nombreServicio, categoria, modalidad, zona, tarifa, inusual, descripcionSolicitud, fechaSolicitud), `cancelacion` (quien, fecha, razon, penalizacion), `calificacion` (puntaje, comentario, fecha). |
+| `ordenes` | `_id`, `cliente`, `servicio`, `prestador`, `franja` (opcional), `estado`, `snapshot` (nombreCliente, nombrePrestador, nombreServicio, categoria, modalidad, zona, tarifa, inusual, descripcionSolicitud, fechaSolicitud), `cancelacion` (quien, fecha, razon, penalizacion), `calificacion` (puntaje, comentario, fecha). |
 
 El flujo completo de la orden (cotizada, asignada/aceptada, agendada, en ejecución, finalizada,
 pagada, calificada, cancelada, en reclamo) se conserva; `snapshot` congela los datos de la
@@ -114,7 +115,7 @@ handle-service/
 | Prestadores (vista) | `GET, POST /api/prestadores` (el `POST` acepta token para aplicar desde la cuenta actual) · `GET, PUT, DELETE /api/prestadores/:id` · `POST /api/prestadores/:id/certificaciones` · filtros `servicio`, `servicioId`, `zona`, `estado` |
 | Usuarios | `GET, POST /api/usuarios` · `GET, PUT, DELETE /api/usuarios/:id` · filtros `roles`, `ciudad`, `zona`, `estado` |
 | Ordenes | `GET, POST /api/ordenes` · `GET /api/ordenes/:id` · `PATCH /api/ordenes/:id/estado` · acepta `cliente`/`servicio`/`prestador` y `snapshot`, `cancelacion`, `calificacion` |
-| Disponibilidad | `GET, POST /api/disponibilidad` · `GET, DELETE /api/disponibilidad/:id` · filtros `prestador`, `servicio`, `fecha`, `desde`, `hasta`, `modalidad`, `zona`, `estado` |
+| Disponibilidad | `GET, POST /api/disponibilidad` · `GET /api/disponibilidad/libres` (franjas libres) · `GET, POST, DELETE /api/disponibilidad/:id/bloqueo` (bloqueo de 10 min) · `GET, DELETE /api/disponibilidad/:id` · filtros `prestador`, `servicio`, `fecha`, `desde`, `hasta`, `modalidad`, `zona`, `estado` |
 | Imagenes | `POST /api/imagenes` |
 | Reportes | `GET /api/reportes/ranking-prestadores` (solo admin) |
 
@@ -147,3 +148,41 @@ servicio (y las del prestador, si las tiene); en modalidades presenciales la zon
 debe estar en `zonasCobertura`; no se aceptan fechas pasadas ni franjas que se crucen con otras
 activas del mismo prestador ese día (de cualquier servicio). `DELETE` marca la franja como
 `cancelada` y libera el horario. En la interfaz: **Prestadores → + Disponibilidad**.
+
+### Consultar franjas libres
+
+`GET /api/disponibilidad/libres?servicio=<id>&zona=Chapinero&desde=2026-12-10&hasta=2026-12-16`
+(público). `servicio`, `desde` y `hasta` son obligatorios (rango máximo de 90 días); `zona` y
+`modalidad` son opcionales. Una franja se considera libre cuando:
+
+- está en estado `disponible` y no ha terminado (no se devuelven días ni horas ya pasados);
+- su prestador no está suspendido;
+- el prestador no tiene una orden `asignada`, `aceptada`, `agendada` o `en_ejecucion` con
+  `fechaProgramada` dentro de la franja.
+
+Las franjas remotas se incluyen al buscar por zona, porque no dependen de ella (para excluirlas, filtra
+con `modalidad=domicilio` o `modalidad=local`). Cada resultado trae `dia`, el prestador (`nombre`,
+`calificacion`), el servicio y la `tarifa`/`unidad` de su oferta, ordenados por fecha y hora.
+En la interfaz: abre un servicio → **Ver horarios libres**; **Solicitar** crea la orden con la
+fecha, modalidad y zona de la franja ya llenas.
+
+### Bloqueo temporal mientras el cliente confirma (Redis con TTL)
+
+Cuando un cliente elige una franja libre, se aparta para él durante **10 minutos** con una clave en
+Redis: `SET bloqueo:franja:<idFranja> <idCliente> NX EX 600`. `NX` garantiza que solo un cliente la
+obtiene; el `EX` hace que Redis la borre sola si el cliente no confirma.
+
+| Ruta | Quién | Qué hace |
+|---|---|---|
+| `POST /api/disponibilidad/:id/bloqueo` | cliente o admin | Bloquea la franja (201). Si ya es suya devuelve el tiempo restante sin extenderlo (200). Si la tiene otro cliente: 409. |
+| `GET /api/disponibilidad/:id/bloqueo` | público | `{ bloqueada, segundosRestantes, expiraEn, propia }`; el id del cliente solo se muestra a él o a un admin. |
+| `DELETE /api/disponibilidad/:id/bloqueo` | dueño del bloqueo | Lo suelta antes de tiempo (borrado atómico con un script Lua que compara el dueño). |
+| `POST /api/ordenes` con `franja` | cliente | **Confirma**: exige un bloqueo vigente del mismo cliente, marca la franja `reservada`, toma de ella prestador, fecha/hora, modalidad y zona, y libera el bloqueo. |
+
+- Mientras está bloqueada, la franja no aparece en `/libres` para otros (el dueño la ve con
+  `bloqueadaPorMi: true`) y el prestador no puede quitarla.
+- Cancelar una orden con franja la devuelve a `disponible`.
+- Si Redis no responde, bloquear y confirmar responden 503; la consulta de franjas libres sigue
+  funcionando sin ocultar bloqueos.
+- En la interfaz: **Ver horarios libres → Solicitar** bloquea la franja y muestra una cuenta regresiva;
+  al cerrar el formulario sin confirmar se libera el bloqueo.

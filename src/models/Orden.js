@@ -115,6 +115,8 @@ const ordenSchema = new Schema(
     zona: { type: String, trim: true },
     direccion: { type: String, trim: true },
     fechaProgramada: { type: Date },
+    // Franja de disponibilidad reservada al confirmar la orden (si se eligió una).
+    franja: { type: Schema.Types.ObjectId, ref: 'Disponibilidad', default: null },
     precioAcordado: { type: Number, min: 0 },
     historialEstados: { type: [cambioEstadoSchema], default: [] },
   },

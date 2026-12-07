@@ -438,6 +438,7 @@ function verServicio(id) {
     <div class="acciones" style="display:flex;align-items:center;margin-top:24px">
       ${propio ? `<button class="enlace peligro" data-accion="eliminar-servicio" data-id="${id}" style="margin-right:auto">Eliminar</button>
       <button class="boton" data-accion="editar-servicio" data-id="${id}">Editar</button>` : '<span style="margin-right:auto"></span>'}
+      <button class="boton" data-accion="horarios-libres" data-id="${id}">Ver horarios libres</button>
       ${puedeSolicitar
         ? `<button class="boton oscuro" autofocus data-accion="solicitar" data-id="${id}">Solicitar</button>`
         : '<button class="boton oscuro" autofocus data-accion="abrir-sesion">Ingresar para solicitar</button>'}
@@ -466,6 +467,144 @@ function solicitarServicio(id) {
     if (ok) location.hash = '#ordenes';
     return ok;
   }, `<p class="meta">Cliente: ${esc(nombreDe('usuarios', clienteId))}</p>`);
+}
+
+// ---------- Horarios libres de un servicio ----------
+const consultaLibres = { zona: '', modalidad: '', desde: '', hasta: '' };
+let franjasLibres = [];
+
+function sumarDias(iso, n) {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function resultadosLibresHTML() {
+  if (!franjasLibres.length) return '<p class="vacio">No hay franjas libres con esos filtros. Prueba con otra zona o amplía las fechas.</p>';
+  const porDia = new Map();
+  for (const f of franjasLibres) porDia.set(f.dia, [...(porDia.get(f.dia) || []), f]);
+  return [...porDia].map(([d, franjas]) => `
+    <h4 class="subtitulo">${esc(dia(d))}</h4>
+    <table class="lista-simple franjas">${franjas.map((f) => `<tr>
+      <td><b>${esc(f.horaInicio)}–${esc(f.horaFin)}</b> · ${esc(f.prestador.nombre)}${f.prestador.calificacion?.total ? ` <span class="meta">★ ${Number(f.prestador.calificacion.promedio).toFixed(1)}</span>` : ''}
+        <div class="meta">${esc(nombreModalidad(f.modalidad))}${f.zona ? ' · ' + esc(f.zona) : ''}${f.tarifa != null ? ` · ${dinero(f.tarifa)}${f.unidad ? ' / ' + esc(f.unidad) : ''}` : ''}</div></td>
+      <td class="derecha"><button class="boton mini oscuro" data-accion="solicitar-franja" data-id="${f._id}">${f.bloqueadaPorMi ? "Continuar" : "Solicitar"}</button></td>
+    </tr>`).join('')}</table>`).join('');
+}
+
+async function horariosLibres(servicioId) {
+  const s = estado.servicios.find((x) => x._id === servicioId);
+  if (!consultaLibres.desde || consultaLibres.desde < hoyISO()) {
+    consultaLibres.desde = hoyISO();
+    consultaLibres.hasta = sumarDias(hoyISO(), 6);
+  }
+  const zonas = [...new Set(ofertasDe(servicioId).flatMap(({ prestador }) => prestador.zonas || []))].sort();
+  const modalidades = MODALIDADES.filter(([v]) => s.modalidades.includes(v));
+  abrirModal(`
+    <h2>Horarios libres: ${esc(s.nombre)}</h2>
+    <form class="formulario" id="formLibres" data-servicio="${servicioId}">
+      <label class="campo"><span>Zona</span>
+        <input name="zona" list="zonasLibres" value="${esc(consultaLibres.zona)}" placeholder="Todas las zonas" autocomplete="off">
+        <datalist id="zonasLibres">${zonas.map((z) => `<option value="${esc(z)}">`).join('')}</datalist></label>
+      <label class="campo"><span>Modalidad</span><select name="modalidad">
+        <option value="">Cualquiera</option>${modalidades.map(([v, t]) => `<option value="${v}" ${consultaLibres.modalidad === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="campo"><span>Desde *</span><input type="date" name="desde" min="${hoyISO()}" value="${consultaLibres.desde}" required></label>
+      <label class="campo"><span>Hasta *</span><input type="date" name="hasta" min="${hoyISO()}" value="${consultaLibres.hasta}" required></label>
+      <div class="acciones"><button class="boton oscuro">Buscar horarios</button></div>
+    </form>
+    <p class="meta">Las franjas remotas aparecen en cualquier zona.</p>
+    <div id="resultadosLibres"><p class="meta">Buscando…</p></div>`);
+
+  const form = $('#formLibres');
+  const buscarLibres = async () => {
+    Object.assign(consultaLibres, {
+      zona: form.elements.zona.value.trim(),
+      modalidad: form.elements.modalidad.value,
+      desde: form.elements.desde.value,
+      hasta: form.elements.hasta.value,
+    });
+    const p = new URLSearchParams({ servicio: servicioId, desde: consultaLibres.desde, hasta: consultaLibres.hasta });
+    if (consultaLibres.zona) p.set('zona', consultaLibres.zona);
+    if (consultaLibres.modalidad) p.set('modalidad', consultaLibres.modalidad);
+    const caja = $('#resultadosLibres');
+    try {
+      franjasLibres = await api('/disponibilidad/libres?' + p);
+      caja.innerHTML = `<p class="meta">${franjasLibres.length} franja${franjasLibres.length === 1 ? '' : 's'} libre${franjasLibres.length === 1 ? '' : 's'}</p>${resultadosLibresHTML()}`;
+    } catch (error) {
+      franjasLibres = [];
+      caja.innerHTML = `<p class="vacio">${esc(error.message)}</p>`;
+    }
+  };
+  form.addEventListener('submit', (ev) => { ev.preventDefault(); buscarLibres(); });
+  form.elements.desde.addEventListener('change', () => {
+    if (form.elements.hasta.value < form.elements.desde.value) form.elements.hasta.value = form.elements.desde.value;
+  });
+  await buscarLibres();
+}
+
+const reloj = (seg) => `${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, '0')}`;
+
+// Al elegir una franja se bloquea 10 minutos en Redis; la orden se confirma dentro de ese tiempo.
+async function solicitarFranja(franjaId) {
+  const f = franjasLibres.find((x) => x._id === franjaId);
+  if (!f) return;
+  if (!sesion.usuario) return abrirSesion();
+  if (!(esCliente() || esAdmin())) return aviso('Ingresa como cliente para solicitar servicios', true);
+
+  let bloqueo;
+  try {
+    bloqueo = await api(`/disponibilidad/${f._id}/bloqueo`, 'POST');
+  } catch (error) {
+    aviso(error.message, true);
+    return horariosLibres(f.servicio._id); // refresca: la franja pudo ser tomada
+  }
+
+  const vence = Date.now() + bloqueo.segundosRestantes * 1000;
+  let confirmada = false;
+  const campos = [
+    { nombre: 'descripcion', etiqueta: '¿Qué necesitas exactamente?', tipo: 'textarea', requerido: true, ancho: true },
+    { nombre: 'direccion', etiqueta: f.modalidad === 'remoto' ? 'Enlace o datos de contacto' : 'Dirección', ancho: true },
+  ];
+  const resumen = `
+    <div class="franja-apartada">
+      <div><b>${esc(dia(f.dia))} · ${esc(f.horaInicio)}–${esc(f.horaFin)}</b>
+        <div class="meta">${esc(f.prestador.nombre)} · ${esc(nombreModalidad(f.modalidad))}${f.zona ? ' · ' + esc(f.zona) : ''}${f.tarifa != null ? ' · ' + dinero(f.tarifa) : ''}</div></div>
+      <div class="cuenta" id="cuentaRegresiva" aria-live="polite"></div>
+    </div>
+    <p class="meta">Apartamos este horario para ti mientras confirmas. Si no confirmas a tiempo, se libera.</p>`;
+
+  abrirFormulario(`Confirmar: ${f.servicio.nombre}`, campos, 'Confirmar orden', async (d) => {
+    const ok = await ejecutar(
+      () => api('/ordenes', 'POST', { ...d, servicio: f.servicio._id, franja: f._id, clienteId: sesion.usuario.id }),
+      'Orden confirmada'
+    );
+    if (ok) {
+      confirmada = true;
+      location.hash = '#ordenes';
+    }
+    return ok;
+  }, resumen);
+
+  const modal = $('#modal');
+  const boton = modal.querySelector('form button:not([type=button])');
+  const pintarCuenta = () => {
+    const seg = Math.max(0, Math.round((vence - Date.now()) / 1000));
+    const caja = $('#cuentaRegresiva');
+    if (!caja) return;
+    caja.textContent = seg > 0 ? reloj(seg) : 'Expirado';
+    caja.classList.toggle('urgente', seg <= 60);
+    if (seg === 0) {
+      boton.disabled = true;
+      caja.title = 'El bloqueo expiró: vuelve a elegir la franja';
+    }
+  };
+  pintarCuenta();
+  const intervalo = setInterval(pintarCuenta, 1000);
+  modal.addEventListener('close', () => {
+    clearInterval(intervalo);
+    // Si el cliente se arrepiente, se suelta el bloqueo para que otros puedan tomar la franja.
+    if (!confirmada && Date.now() < vence) api(`/disponibilidad/${f._id}/bloqueo`, 'DELETE').catch(() => {});
+  }, { once: true });
 }
 
 // ---------- Vista: Publicar ----------
@@ -895,6 +1034,8 @@ document.addEventListener('click', (ev) => {
     ofrecer: () => ofrecerServicio(id),
     certificar: () => certificar(id),
     disponibilidad: () => registrarDisponibilidad(id),
+    'horarios-libres': () => horariosLibres(id),
+    'solicitar-franja': () => solicitarFranja(id),
     'cancelar-franja': () => cancelarFranja(id),
     'cambiar-estado': () => cambiarEstado(id, valor),
     'solo-mias': () => { localStorage.setItem('soloMias', localStorage.getItem('soloMias') === '1' ? '0' : '1'); pintar(); },
