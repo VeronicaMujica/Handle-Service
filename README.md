@@ -67,6 +67,7 @@ no romper clientes existentes (`activa` ↔ `estado`, `esInusual` ↔ `inusual`,
 | `servicios` | `_id`, `nombre`, `descripcion`, `categoria` (nombre), `etiquetas`, `modalidades` (`domicilio`/`remoto`/`local`), `inusual`, `estado` (`activo`/`retirado`). Búsqueda de texto sobre nombre, descripción, etiquetas y categoría (RF-03/RF-04). |
 | `usuarios` | `_id`, `nombre`, `email` (único), `passwordHash`, `roles[]`, `estado` (`activo`/`suspendido`/`bloqueado`), `direcciones[]`, `ciudad`, `zona`, `caracterizacion`, `idiomas[]`, `habilidades[]` y `perfilPrestador` opcional. |
 | `perfilPrestador` (embebido) | `documento`, `zonasCobertura[]`, `modalidades[]`, `servicios[]` (`_id`, `nombre`, `categoria`, `tarifa`), `certificaciones[]` (`nombre`, `institucion`, `fechaEmision`, `fechaVencimiento`, `vigente` — RF-32), `calificacion` (`promedio`, `total`). |
+| `disponibilidades` | `_id`, `prestador`, `servicio`, `fecha` (día, a medianoche UTC), `horaInicio`/`horaFin` (`HH:mm`), `modalidad` (`domicilio`/`remoto`/`local`), `zona` (obligatoria salvo en remoto), `estado` (`disponible`/`reservada`/`cancelada`), `snapshot` (nombrePrestador, nombreServicio). |
 | `ordenes` | `_id`, `cliente`, `servicio`, `prestador`, `estado`, `snapshot` (nombreCliente, nombrePrestador, nombreServicio, categoria, modalidad, zona, tarifa, inusual, descripcionSolicitud, fechaSolicitud), `cancelacion` (quien, fecha, razon, penalizacion), `calificacion` (puntaje, comentario, fecha). |
 
 El flujo completo de la orden (cotizada, asignada/aceptada, agendada, en ejecución, finalizada,
@@ -113,6 +114,7 @@ handle-service/
 | Prestadores (vista) | `GET, POST /api/prestadores` (el `POST` acepta token para aplicar desde la cuenta actual) · `GET, PUT, DELETE /api/prestadores/:id` · `POST /api/prestadores/:id/certificaciones` · filtros `servicio`, `servicioId`, `zona`, `estado` |
 | Usuarios | `GET, POST /api/usuarios` · `GET, PUT, DELETE /api/usuarios/:id` · filtros `roles`, `ciudad`, `zona`, `estado` |
 | Ordenes | `GET, POST /api/ordenes` · `GET /api/ordenes/:id` · `PATCH /api/ordenes/:id/estado` · acepta `cliente`/`servicio`/`prestador` y `snapshot`, `cancelacion`, `calificacion` |
+| Disponibilidad | `GET, POST /api/disponibilidad` · `GET, DELETE /api/disponibilidad/:id` · filtros `prestador`, `servicio`, `fecha`, `desde`, `hasta`, `modalidad`, `zona`, `estado` |
 | Imagenes | `POST /api/imagenes` |
 | Reportes | `GET /api/reportes/ranking-prestadores` (solo admin) |
 
@@ -124,3 +126,24 @@ Ranking de prestadores por `perfilPrestador.calificacion.promedio` y número de 
 `calificacionPromedio`, `totalCalificaciones`, `zonas` y `serviciosOfrecidos` como alias.
 
 Filtros disponibles: `?zona=Chapinero&estado=verificado&minCalificacion=4&limite=10`.
+
+## Disponibilidad del prestador
+
+Un prestador (o un administrador) registra franjas horarias por **fecha, servicio, modalidad y zona**
+con `POST /api/disponibilidad`. Se pueden enviar varias franjas del mismo día en una sola petición:
+
+```json
+{
+  "servicio": "<id del servicio>",
+  "fecha": "2026-12-10",
+  "modalidad": "domicilio",
+  "zona": "Chapinero",
+  "franjas": [{ "horaInicio": "08:00", "horaFin": "12:00" }, { "horaInicio": "14:00", "horaFin": "17:30" }]
+}
+```
+
+Reglas: el prestador debe ofrecer el servicio en su perfil; la modalidad debe estar entre las del
+servicio (y las del prestador, si las tiene); en modalidades presenciales la zona es obligatoria y
+debe estar en `zonasCobertura`; no se aceptan fechas pasadas ni franjas que se crucen con otras
+activas del mismo prestador ese día (de cualquier servicio). `DELETE` marca la franja como
+`cancelada` y libera el horario. En la interfaz: **Prestadores → + Disponibilidad**.

@@ -205,3 +205,27 @@ Authorization: Bearer {{token}}
 ### Con filtros
 GET {{base}}/reportes/ranking-prestadores?zona=Chapinero&minCalificacion=4
 Authorization: Bearer {{token}}
+
+### ---------- DISPONIBILIDAD ----------
+### Registrar franjas de un prestador (token del prestador o de admin; "prestador" es opcional para el propio)
+POST {{base}}/disponibilidad
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "servicio": "{{servicioId}}",
+  "fecha": "2026-12-10",
+  "modalidad": "domicilio",
+  "zona": "Chapinero",
+  "franjas": [
+    { "horaInicio": "08:00", "horaFin": "12:00" },
+    { "horaInicio": "14:00", "horaFin": "17:30" }
+  ]
+}
+
+### Consultar disponibilidad por servicio, fecha, modalidad y zona
+GET {{base}}/disponibilidad?servicio={{servicioId}}&fecha=2026-12-10&modalidad=domicilio&zona=Chapinero
+
+### Quitar una franja (queda como "cancelada")
+DELETE {{base}}/disponibilidad/{{franjaId}}
+Authorization: Bearer {{token}}

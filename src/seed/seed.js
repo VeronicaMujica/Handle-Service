@@ -6,6 +6,7 @@ const Categoria = require('../models/Categoria');
 const Servicio = require('../models/Servicio');
 const Usuario = require('../models/Usuario');
 const Orden = require('../models/Orden');
+const Disponibilidad = require('../models/Disponibilidad');
 const { hashearPassword } = require('../utils/password');
 
 async function sembrar() {
@@ -15,6 +16,7 @@ async function sembrar() {
     Servicio.deleteMany({}),
     Usuario.deleteMany({}),
     Orden.deleteMany({}),
+    Disponibilidad.deleteMany({}),
   ]);
 
   const [anaHash, martaHash, joaoHash, adminHash] = await Promise.all([

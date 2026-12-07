@@ -4,6 +4,12 @@ const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const dinero = (n) => '$' + Number(n || 0).toLocaleString('es-CO');
 const fecha = (d) => (d ? new Date(d).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+const hoyISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+// Las franjas guardan la fecha a medianoche UTC: se muestra sin convertir a la zona local.
+const dia = (d) => new Date(d).toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const lista = (texto) => String(texto || '').split(',').map((t) => t.trim()).filter(Boolean);
 
 const sesion = {
@@ -130,7 +136,7 @@ async function ejecutar(accion, mensajeOk) {
 }
 
 // ---------- Estado ----------
-const estado = { categorias: [], servicios: [], prestadores: [], usuarios: [], ordenes: [] };
+const estado = { categorias: [], servicios: [], prestadores: [], usuarios: [], ordenes: [], disponibilidad: [] };
 const filtros = { q: '', inusual: false, modalidad: '', categoriaId: '' };
 let resultados = []; // servicios que devuelve la busqueda
 
@@ -150,7 +156,7 @@ const TRANSICIONES = {
 const COLOR_ESTADO = {
   solicitada: 'ambar', cotizada: 'ambar', asignada: 'azul', aceptada: 'azul', agendada: 'azul', en_ejecucion: 'azul',
   finalizada: 'verde', pagada: 'verde', calificada: 'verde', cancelada: 'rojo', en_reclamo: 'rojo',
-  verificado: 'verde', pendiente: 'ambar', suspendido: 'rojo',
+  verificado: 'verde', pendiente: 'ambar', suspendido: 'rojo', reservada: 'azul',
 };
 const textoEstado = (e) => String(e).replace('_', ' ');
 const ACCION = {
@@ -182,11 +188,12 @@ function ofertasDe(servicioId) {
 }
 
 async function cargarTodo() {
-  const [categorias, servicios, prestadores, usuarios, ordenes] = await Promise.all([
+  const [categorias, servicios, prestadores, usuarios, ordenes, disponibilidad] = await Promise.all([
     api('/categorias'), api('/servicios'), api('/prestadores'), api('/usuarios'),
     api('/ordenes').catch(() => []),
+    api('/disponibilidad?desde=' + hoyISO()).catch(() => []),
   ]);
-  Object.assign(estado, { categorias, servicios, prestadores, usuarios, ordenes });
+  Object.assign(estado, { categorias, servicios, prestadores, usuarios, ordenes, disponibilidad });
   await buscar(false);
   pintarClientes();
   pintar();
@@ -533,8 +540,10 @@ function vistaPrestadores() {
       ${p.serviciosOfrecidos.length ? `<table class="lista-simple">${p.serviciosOfrecidos.map((o) => `<tr><td>${esc(nombreDe('servicios', o.servicioId))}</td>
         <td class="derecha"><b>${dinero(o.tarifaBase)}</b> <span class="meta">/ ${esc(o.unidad)}</span></td></tr>`).join('')}</table>` : '<p class="meta">Aún no ofrece servicios.</p>'}
       ${p.certificaciones.length ? `<div class="etiquetas">${p.certificaciones.map((c) => `<span>${esc(c.nombre || c.titulo)}${(c.vigente ?? c.verificada) ? ' ✓' : ''}</span>`).join('')}</div>` : ''}
+      ${franjasPrestadorHTML(p, editable)}
       <div class="tarjeta-pie"><div class="fila-botones">
         ${editable ? `<button class="enlace" data-accion="ofrecer" data-id="${p._id}">+ Servicio</button>
+        <button class="enlace" data-accion="disponibilidad" data-id="${p._id}">+ Disponibilidad</button>
         <button class="enlace" data-accion="certificar" data-id="${p._id}">+ Certificación</button>
         <button class="enlace" data-accion="editar-prestador" data-id="${p._id}">Editar</button>
       </div><button class="enlace peligro" data-accion="eliminar-prestador" data-id="${p._id}">Eliminar</button>` : ''}</div>
@@ -589,6 +598,116 @@ function certificar(id) {
     { nombre: 'fechaVencimiento', etiqueta: 'Vence', tipo: 'date' },
   ], 'Agregar', (d) =>
     ejecutar(() => api(`/prestadores/${id}/certificaciones`, 'POST', { ...d, fechaVencimiento: d.fechaVencimiento || undefined }), 'Certificación agregada'));
+}
+
+// ---------- Disponibilidad (franjas horarias) ----------
+const nombreModalidad = (m) => MODALIDADES.find(([v]) => v === m)?.[1] || m;
+
+function franjasPrestadorHTML(p, editable) {
+  const franjas = estado.disponibilidad.filter((f) => String(f.prestador) === p._id);
+  if (!franjas.length) return '';
+  const visibles = franjas.slice(0, 6);
+  return `<h4 class="subtitulo">Próximas franjas</h4>
+    <table class="lista-simple franjas">${visibles.map((f) => `<tr>
+      <td><b>${esc(dia(f.fecha))}</b> ${esc(f.horaInicio)}–${esc(f.horaFin)}
+        <div class="meta">${esc(f.snapshot?.nombreServicio || nombreDe('servicios', f.servicio))} · ${esc(nombreModalidad(f.modalidad))}${f.zona ? ' · ' + esc(f.zona) : ''}</div></td>
+      <td class="derecha">${f.estado === 'reservada' ? chipEstado('reservada') : editable
+        ? `<button class="enlace peligro" data-accion="cancelar-franja" data-id="${f._id}">Quitar</button>` : ''}</td>
+    </tr>`).join('')}</table>
+    ${franjas.length > visibles.length ? `<p class="meta">y ${franjas.length - visibles.length} más…</p>` : ''}`;
+}
+
+function filaFranja(inicio = '', fin = '') {
+  return `<div class="fila-franja">
+    <input type="time" name="horaInicio" value="${esc(inicio)}" required aria-label="Desde">
+    <span>a</span>
+    <input type="time" name="horaFin" value="${esc(fin)}" required aria-label="Hasta">
+    <button type="button" class="enlace peligro" data-quitar-franja aria-label="Quitar franja">×</button>
+  </div>`;
+}
+
+function registrarDisponibilidad(id) {
+  const p = porId('prestadores', id);
+  const servicios = p.serviciosOfrecidos
+    .map((o) => estado.servicios.find((s) => s._id === String(o.servicioId)))
+    .filter(Boolean);
+  if (!servicios.length) return aviso('Primero agrega un servicio al prestador (+ Servicio)', true);
+
+  const opcionesModalidad = (servicioId) => {
+    const s = servicios.find((x) => x._id === servicioId) || servicios[0];
+    return MODALIDADES.filter(([v]) => s.modalidades.includes(v) && (!p.modalidades?.length || p.modalidades.includes(v)));
+  };
+  const zonas = p.zonas || [];
+  const campoZona = zonas.length
+    ? `<select name="zona">${zonas.map((z) => `<option value="${esc(z)}">${esc(z)}</option>`).join('')}</select>`
+    : '<input name="zona" placeholder="Ej: Chapinero">';
+
+  abrirModal(`
+    <h2>Disponibilidad de ${esc(p.nombre)}</h2>
+    <p class="meta">Registra las franjas en las que puedes atender un servicio en una fecha, modalidad y zona.</p>
+    <form class="formulario" id="formDisponibilidad">
+      <label class="campo ancho"><span>Servicio *</span><select name="servicio" required>
+        ${servicios.map((s) => `<option value="${s._id}">${esc(s.nombre)}</option>`).join('')}</select></label>
+      <label class="campo"><span>Fecha *</span><input type="date" name="fecha" min="${hoyISO()}" value="${hoyISO()}" required></label>
+      <label class="campo"><span>Modalidad *</span><select name="modalidad" required></select></label>
+      <label class="campo ancho" data-campo-zona><span>Zona *</span>${campoZona}</label>
+      <div class="campo ancho"><span>Franjas horarias *</span>
+        <div id="listaFranjas">${filaFranja('08:00', '12:00')}</div>
+        <button type="button" class="enlace" data-agregar-franja style="align-self:flex-start">+ Agregar otra franja</button>
+      </div>
+      <div class="acciones"><button type="button" class="boton" data-cerrar>Cancelar</button>
+        <button class="boton oscuro">Registrar</button></div>
+    </form>`);
+
+  const form = $('#formDisponibilidad');
+  const actualizarModalidades = () => {
+    const actual = form.elements.modalidad.value;
+    const opciones = opcionesModalidad(form.elements.servicio.value);
+    form.elements.modalidad.innerHTML = opciones.map(([v, t]) => `<option value="${v}" ${v === actual ? 'selected' : ''}>${t}</option>`).join('');
+    actualizarZona();
+  };
+  const actualizarZona = () => {
+    const remoto = form.elements.modalidad.value === 'remoto';
+    const caja = form.querySelector('[data-campo-zona]');
+    caja.hidden = remoto;
+    caja.querySelector('[name=zona]').required = !remoto;
+  };
+  form.elements.servicio.addEventListener('change', actualizarModalidades);
+  form.elements.modalidad.addEventListener('change', actualizarZona);
+  actualizarModalidades();
+
+  form.addEventListener('click', (ev) => {
+    if (ev.target.matches('[data-agregar-franja]')) {
+      $('#listaFranjas').insertAdjacentHTML('beforeend', filaFranja());
+    } else if (ev.target.matches('[data-quitar-franja]') && form.querySelectorAll('.fila-franja').length > 1) {
+      ev.target.closest('.fila-franja').remove();
+    }
+  });
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const franjas = [...form.querySelectorAll('.fila-franja')].map((fila) => ({
+      horaInicio: fila.querySelector('[name=horaInicio]').value,
+      horaFin: fila.querySelector('[name=horaFin]').value,
+    }));
+    const modalidad = form.elements.modalidad.value;
+    const cuerpo = {
+      prestador: id,
+      servicio: form.elements.servicio.value,
+      fecha: form.elements.fecha.value,
+      modalidad,
+      zona: modalidad === 'remoto' ? undefined : form.elements.zona.value.trim(),
+      franjas,
+    };
+    const ok = await ejecutar(() => api('/disponibilidad', 'POST', cuerpo),
+      franjas.length === 1 ? 'Franja registrada' : `${franjas.length} franjas registradas`);
+    if (ok) $('#modal').close();
+  });
+}
+
+function cancelarFranja(id) {
+  if (!confirm('¿Quitar esta franja de disponibilidad?')) return;
+  ejecutar(() => api('/disponibilidad/' + id, 'DELETE'), 'Franja eliminada');
 }
 
 // ---------- Vista: Ordenes ----------
@@ -775,6 +894,8 @@ document.addEventListener('click', (ev) => {
     'eliminar-prestador': () => eliminar('/prestadores', id, nombreDe('prestadores', id)),
     ofrecer: () => ofrecerServicio(id),
     certificar: () => certificar(id),
+    disponibilidad: () => registrarDisponibilidad(id),
+    'cancelar-franja': () => cancelarFranja(id),
     'cambiar-estado': () => cambiarEstado(id, valor),
     'solo-mias': () => { localStorage.setItem('soloMias', localStorage.getItem('soloMias') === '1' ? '0' : '1'); pintar(); },
     'nuevo-usuario': () => editarRecurso('usuario'),

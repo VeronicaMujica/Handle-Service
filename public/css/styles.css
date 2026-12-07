@@ -185,3 +185,10 @@ dialog .etiquetas { margin-top: 12px; }
   .dos-columnas, .formulario { grid-template-columns: 1fr; }
   .actor span { display: none; }
 }
+
+/* Disponibilidad: franjas horarias del prestador */
+.subtitulo { margin: 14px 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--gris); }
+.fila-franja { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.fila-franja input { width: auto; flex: 1; }
+.fila-franja span { color: var(--gris); }
+[data-campo-zona][hidden] { display: none; }
