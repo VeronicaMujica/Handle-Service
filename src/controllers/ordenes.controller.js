@@ -3,6 +3,7 @@ const Usuario = require('../models/Usuario');
 const Servicio = require('../models/Servicio');
 const Disponibilidad = require('../models/Disponibilidad');
 const bloqueos = require('../services/bloqueos');
+const ciclo = require('../services/franjas');
 const { ErrorHttp } = require('../middlewares/errores');
 const { tieneRol } = require('../middlewares/autenticacion');
 
@@ -93,19 +94,16 @@ async function crear(req, res) {
     throw new ErrorHttp(400, 'El servicio indicado no existe');
   }
 
-  const franja = idFranja ? await reservarFranja(req, idFranja, idCliente, idServicio) : null;
-  const datos = franja
-    ? {
-        prestador: franja.prestador,
-        prestadorId: franja.prestador,
-        modalidad: franja.modalidad,
-        zona: franja.zona || zona,
-        fechaProgramada: inicioDeFranja(franja),
-      }
-    : { modalidad, zona, fechaProgramada };
+  // Con franja: el cliente confirma un horario concreto, así que la orden nace "agendada"
+  // con el prestador, la fecha y la tarifa de esa franja (no hay cotización).
+  const { franja, dueno } = idFranja
+    ? await confirmarFranja(req, idFranja, idCliente, idServicio)
+    : { franja: null, dueno: null };
 
   let orden;
   try {
+    const datos = franja ? await datosDeFranja(franja, idServicio) : { modalidad, zona, fechaProgramada };
+    const actor = { tipo: 'cliente', id: idCliente };
     orden = await Orden.create({
       cliente: idCliente,
       clienteId: idCliente,
@@ -115,28 +113,31 @@ async function crear(req, res) {
       direccion,
       ...datos,
       franja: franja?._id || null,
-      estado: 'solicitada',
+      estado: franja ? 'agendada' : 'solicitada',
       snapshot: {
         descripcionSolicitud: descripcion || descripcionSolicitud,
         modalidad: datos.modalidad,
         zona: datos.zona,
+        ...(franja ? { nombrePrestador: franja.snapshot?.nombrePrestador, tarifa: datos.precioAcordado } : {}),
       },
-      historialEstados: [
-        {
-          estado: 'solicitada',
-          actor: { tipo: 'cliente', id: idCliente },
-          nota: franja ? `Orden creada para la franja ${franja.horaInicio}-${franja.horaFin}` : 'Orden creada',
-        },
-      ],
+      historialEstados: franja
+        ? [
+            { estado: 'solicitada', actor, nota: 'Orden creada desde una franja de disponibilidad' },
+            { estado: 'agendada', actor, nota: `Franja ${franja.horaInicio}-${franja.horaFin} confirmada` },
+          ]
+        : [{ estado: 'solicitada', actor, nota: 'Orden creada' }],
     });
   } catch (error) {
     // Si la orden no se pudo crear, la franja vuelve a quedar disponible.
-    if (franja) await Disponibilidad.updateOne({ _id: franja._id, estado: 'reservada' }, { estado: 'disponible' });
+    if (franja) await ciclo.devolver(franja._id);
     throw error;
   }
 
-  // El bloqueo ya cumplió su función: la franja quedó reservada en MongoDB.
-  if (franja) await bloqueos.liberar(franja._id, idCliente).catch(() => {});
+  if (franja) {
+    await Disponibilidad.updateOne({ _id: franja._id }, { orden: orden._id });
+    // El bloqueo ya cumplió su función: la franja quedó confirmada en MongoDB.
+    await bloqueos.liberar(franja._id, dueno).catch(() => {});
+  }
   res.status(201).json(orden);
 }
 
@@ -146,9 +147,22 @@ function inicioDeFranja(franja) {
   return new Date(a, m - 1, d, h, min); // hora local, como el formulario de la orden
 }
 
-// Confirmar: la franja debe estar bloqueada por este cliente (bloqueo vigente en Redis)
-// y seguir disponible; se marca como reservada de forma atómica.
-async function reservarFranja(req, idFranja, idCliente, idServicio) {
+async function datosDeFranja(franja, idServicio) {
+  const prestador = await Usuario.findById(franja.prestador).select('perfilPrestador').lean();
+  const oferta = prestador?.perfilPrestador?.servicios?.find((s) => String(s._id) === String(idServicio));
+  return {
+    prestador: franja.prestador,
+    prestadorId: franja.prestador,
+    modalidad: franja.modalidad,
+    zona: franja.zona,
+    fechaProgramada: inicioDeFranja(franja),
+    precioAcordado: oferta?.tarifa ?? oferta?.tarifaBase,
+  };
+}
+
+// Confirmar al agendar: el cliente debe tener el bloqueo vigente en Redis y la franja
+// debe seguir "bloqueada" por él en MongoDB; pasa a "confirmada" de forma atómica.
+async function confirmarFranja(req, idFranja, idCliente, idServicio) {
   const franja = await Disponibilidad.findById(idFranja);
   if (!franja) throw new ErrorHttp(404, 'La franja indicada no existe');
   if (String(franja.servicio) !== String(idServicio)) {
@@ -159,6 +173,7 @@ async function reservarFranja(req, idFranja, idCliente, idServicio) {
   const dueno = bloqueo?.cliente;
   const permitido = dueno === String(idCliente) || (esAdmin(req) && dueno === req.auth.id);
   if (!permitido) {
+    if (!bloqueo) await ciclo.alExpirar(franja._id); // deja la franja libre si quedó bloqueada
     throw new ErrorHttp(
       409,
       bloqueo
@@ -167,13 +182,9 @@ async function reservarFranja(req, idFranja, idCliente, idServicio) {
     );
   }
 
-  const reservada = await Disponibilidad.findOneAndUpdate(
-    { _id: franja._id, estado: 'disponible' },
-    { estado: 'reservada' },
-    { returnDocument: 'after' }
-  );
-  if (!reservada) throw new ErrorHttp(409, 'La franja ya no está disponible');
-  return reservada;
+  const confirmada = await ciclo.confirmar(franja._id, dueno);
+  if (!confirmada) throw new ErrorHttp(409, 'La franja ya no está disponible');
+  return { franja: confirmada, dueno };
 }
 
 async function listar(req, res) {
@@ -295,10 +306,8 @@ async function cambiarEstado(req, res) {
       penalizacion: penalizacion ?? calcularPenalizacion(orden),
     };
   }
-  // Al cancelar, la franja reservada vuelve a ofrecerse.
-  if (estado === 'cancelada' && orden.franja) {
-    await Disponibilidad.updateOne({ _id: orden.franja, estado: 'reservada' }, { estado: 'disponible' });
-  }
+  // Al cancelar, la franja confirmada vuelve a ofrecerse.
+  if (estado === 'cancelada' && orden.franja) await ciclo.devolver(orden.franja);
   if (estado === 'calificada') await registrarCalificacion(orden, puntaje, comentario);
 
   const tipoActor = req.auth.tipo === 'usuario' ? 'cliente' : req.auth.tipo;

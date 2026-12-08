@@ -245,7 +245,7 @@ Authorization: Bearer {{token}}
 GET {{base}}/disponibilidad/{{franjaId}}/bloqueo
 Authorization: Bearer {{token}}
 
-### Confirmar: crear la orden con la franja bloqueada (la marca como reservada y libera el bloqueo)
+### Confirmar y agendar: crea la orden "agendada" con la franja bloqueada (la franja queda "confirmada")
 POST {{base}}/ordenes
 Content-Type: application/json
 Authorization: Bearer {{token}}

@@ -5,18 +5,34 @@ Plataforma para contratar servicios comunes y poco comunes. API REST con Node.js
 ## Requisitos
 
 - Node.js 20 o superior
-- MongoDB: instalado localmente, en Docker (`docker compose up -d`) o en MongoDB Atlas
-- Redis (para bloquear franjas mientras el cliente confirma): `docker compose up -d` lo levanta en el puerto 6379. Sin Redis se puede usar `REDIS_URL=memoria` en el `.env` (solo un proceso; los bloqueos se pierden al reiniciar).
+- MongoDB: instalado localmente (servicio de Windows "MongoDB"), en Docker o en MongoDB Atlas
+- Redis (para bloquear franjas mientras el cliente confirma): en Docker, con Docker Desktop abierto.
+  Sin Redis se puede usar `REDIS_URL=memoria` en el `.env` (solo un proceso; los bloqueos se pierden al reiniciar).
+
+`docker-compose.yml` trae los dos servicios. Levanta solo los que no tengas instalados:
+
+```
+docker compose up -d redis          (si MongoDB ya está instalado en el equipo)
+docker compose up -d                (MongoDB y Redis en Docker)
+```
+
+Si MongoDB está instalado localmente, no uses `docker compose up -d` a secas: el contenedor `mongo`
+intenta usar el mismo puerto y no arranca.
 
 ## Puesta en marcha
 
 ```
 npm install
 copy .env.example .env      (ajustar MONGODB_URI si usan Atlas)
-npm run seed                (carga datos de ejemplo; borra los anteriores)
+docker compose up -d redis  (o REDIS_URL=memoria en el .env)
+npm run seed                (carga datos de ejemplo; BORRA los datos que haya en la base)
 npm run dev                 (servidor en http://localhost:3000)
-npm test                    (pruebas de autenticación y roles, con MongoDB en memoria)
+npm test                    (pruebas con MongoDB y Redis en memoria; no tocan tu base)
 ```
+
+El `seed` solo hace falta la primera vez: si la base ya tiene datos, sáltalo. Al arrancar, la consola
+debe mostrar `[MongoDB] conectado a ...`. Redis se conecta la primera vez que se bloquea una franja; si
+no está disponible, esa acción responde 503 y el resto de la aplicación sigue funcionando.
 
 La interfaz web queda en http://localhost:3000 y la API en http://localhost:3000/api.
 
@@ -68,7 +84,7 @@ no romper clientes existentes (`activa` ↔ `estado`, `esInusual` ↔ `inusual`,
 | `servicios` | `_id`, `nombre`, `descripcion`, `categoria` (nombre), `etiquetas`, `modalidades` (`domicilio`/`remoto`/`local`), `inusual`, `estado` (`activo`/`retirado`). Búsqueda de texto sobre nombre, descripción, etiquetas y categoría (RF-03/RF-04). |
 | `usuarios` | `_id`, `nombre`, `email` (único), `passwordHash`, `roles[]`, `estado` (`activo`/`suspendido`/`bloqueado`), `direcciones[]`, `ciudad`, `zona`, `caracterizacion`, `idiomas[]`, `habilidades[]` y `perfilPrestador` opcional. |
 | `perfilPrestador` (embebido) | `documento`, `zonasCobertura[]`, `modalidades[]`, `servicios[]` (`_id`, `nombre`, `categoria`, `tarifa`), `certificaciones[]` (`nombre`, `institucion`, `fechaEmision`, `fechaVencimiento`, `vigente` — RF-32), `calificacion` (`promedio`, `total`). |
-| `disponibilidades` | `_id`, `prestador`, `servicio`, `fecha` (día, a medianoche UTC), `horaInicio`/`horaFin` (`HH:mm`), `modalidad` (`domicilio`/`remoto`/`local`), `zona` (obligatoria salvo en remoto), `estado` (`disponible`/`reservada`/`cancelada`), `snapshot` (nombrePrestador, nombreServicio). |
+| `disponibilidades` | `_id`, `prestador`, `servicio`, `fecha` (día, a medianoche UTC), `horaInicio`/`horaFin` (`HH:mm`), `modalidad` (`domicilio`/`remoto`/`local`), `zona` (obligatoria salvo en remoto), `estado` (`disponible`/`bloqueada`/`confirmada`/`cancelada`), `bloqueo` (cliente, expiraEn), `orden`, `snapshot` (nombrePrestador, nombreServicio). |
 | `ordenes` | `_id`, `cliente`, `servicio`, `prestador`, `franja` (opcional), `estado`, `snapshot` (nombreCliente, nombrePrestador, nombreServicio, categoria, modalidad, zona, tarifa, inusual, descripcionSolicitud, fechaSolicitud), `cancelacion` (quien, fecha, razon, penalizacion), `calificacion` (puntaje, comentario, fecha). |
 
 El flujo completo de la orden (cotizada, asignada/aceptada, agendada, en ejecución, finalizada,
@@ -91,14 +107,16 @@ handle-service/
 │   ├── server.js            arranque: conecta a MongoDB y levanta Express
 │   ├── app.js               configuracion de Express
 │   ├── config/db.js         conexion a MongoDB
-│   │   └── auth.js          firma y verificacion del JWT
+│   │   ├── auth.js          firma y verificacion del JWT
+│   │   └── redis.js         conexion a Redis (o almacen en memoria con REDIS_URL=memoria)
+│   ├── services/bloqueos.js bloqueo temporal de franjas con TTL
 │   ├── models/              esquemas de Mongoose (prestadores = vista de usuarios)
 │   ├── controllers/         logica de cada endpoint
 │   ├── routes/              rutas por recurso; index.js las agrupa bajo /api
 │   ├── middlewares/         autenticacion, autorizacion y manejo de errores
 │   ├── utils/password.js    hash scrypt y verificacion de contraseñas
 │   └── seed/seed.js         datos de ejemplo
-├── test/                    pruebas de autenticación y roles
+├── test/                    pruebas de la API (auth, reportes, disponibilidad, bloqueos)
 ├── .env.example
 ├── docker-compose.yml
 └── package.json
@@ -177,12 +195,35 @@ obtiene; el `EX` hace que Redis la borre sola si el cliente no confirma.
 | `POST /api/disponibilidad/:id/bloqueo` | cliente o admin | Bloquea la franja (201). Si ya es suya devuelve el tiempo restante sin extenderlo (200). Si la tiene otro cliente: 409. |
 | `GET /api/disponibilidad/:id/bloqueo` | público | `{ bloqueada, segundosRestantes, expiraEn, propia }`; el id del cliente solo se muestra a él o a un admin. |
 | `DELETE /api/disponibilidad/:id/bloqueo` | dueño del bloqueo | Lo suelta antes de tiempo (borrado atómico con un script Lua que compara el dueño). |
-| `POST /api/ordenes` con `franja` | cliente | **Confirma**: exige un bloqueo vigente del mismo cliente, marca la franja `reservada`, toma de ella prestador, fecha/hora, modalidad y zona, y libera el bloqueo. |
+| `POST /api/ordenes` con `franja` | cliente | **Confirma y agenda**: exige un bloqueo vigente del mismo cliente; la orden nace `agendada` con el prestador, fecha/hora, modalidad, zona y tarifa de la franja (sin cotización), la franja pasa a `confirmada` y se libera la clave de Redis. |
 
 - Mientras está bloqueada, la franja no aparece en `/libres` para otros (el dueño la ve con
   `bloqueadaPorMi: true`) y el prestador no puede quitarla.
-- Cancelar una orden con franja la devuelve a `disponible`.
+- Cancelar una orden con franja la devuelve a `disponible`. Las órdenes sin franja siguen el flujo
+  de siempre (nacen `solicitada` y pasan por cotización).
 - Si Redis no responde, bloquear y confirmar responden 503; la consulta de franjas libres sigue
   funcionando sin ocultar bloqueos.
 - En la interfaz: **Ver horarios libres → Solicitar** bloquea la franja y muestra una cuenta regresiva;
   al cerrar el formulario sin confirmar se libera el bloqueo.
+
+### Ciclo de vida de la franja
+
+```
+disponible --bloquear (10 min)--> bloqueada --confirmar: orden agendada--> confirmada
+     ^                                |                                          |
+     +---- expira o el cliente lo suelta                cancelar la orden -------+
+```
+
+El estado vive en MongoDB y el bloqueo en Redis, que decide cuándo vence. Si el cliente no confirma
+en 10 minutos, la franja vuelve sola a `disponible`:
+
+1. **Aviso de Redis**: el servidor se suscribe al evento `expired` (keyspace notifications) y, cuando
+   vence `bloqueo:franja:<id>`, libera la franja. Al arrancar activa `notify-keyspace-events Ex` si
+   hace falta; `docker-compose.yml` ya arranca Redis con esa opción.
+2. **Barrido de respaldo** cada minuto (`BARRIDO_BLOQUEOS_MS`): libera las franjas `bloqueadas` que
+   ya no tienen clave en Redis, por si algún aviso se perdió (por ejemplo, con el servidor apagado).
+3. **Al consultar**: `/libres`, bloquear y confirmar también revisan la clave, así que un bloqueo
+   vencido nunca impide tomar la franja aunque el barrido aún no haya pasado.
+
+La liberación solo ocurre si el bloqueo sigue siendo el mismo que venció (mismo cliente y
+vencimiento), para no pisar un bloqueo nuevo de otro cliente.

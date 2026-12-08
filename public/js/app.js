@@ -156,7 +156,7 @@ const TRANSICIONES = {
 const COLOR_ESTADO = {
   solicitada: 'ambar', cotizada: 'ambar', asignada: 'azul', aceptada: 'azul', agendada: 'azul', en_ejecucion: 'azul',
   finalizada: 'verde', pagada: 'verde', calificada: 'verde', cancelada: 'rojo', en_reclamo: 'rojo',
-  verificado: 'verde', pendiente: 'ambar', suspendido: 'rojo', reservada: 'azul',
+  verificado: 'verde', pendiente: 'ambar', suspendido: 'rojo', bloqueada: 'ambar', confirmada: 'verde',
 };
 const textoEstado = (e) => String(e).replace('_', ' ');
 const ACCION = {
@@ -571,12 +571,12 @@ async function solicitarFranja(franjaId) {
         <div class="meta">${esc(f.prestador.nombre)} · ${esc(nombreModalidad(f.modalidad))}${f.zona ? ' · ' + esc(f.zona) : ''}${f.tarifa != null ? ' · ' + dinero(f.tarifa) : ''}</div></div>
       <div class="cuenta" id="cuentaRegresiva" aria-live="polite"></div>
     </div>
-    <p class="meta">Apartamos este horario para ti mientras confirmas. Si no confirmas a tiempo, se libera.</p>`;
+    <p class="meta">Apartamos este horario para ti mientras confirmas. Al confirmar, la orden queda <b>agendada</b> con este prestador y tarifa. Si no confirmas a tiempo, el horario se libera.</p>`;
 
-  abrirFormulario(`Confirmar: ${f.servicio.nombre}`, campos, 'Confirmar orden', async (d) => {
+  abrirFormulario(`Confirmar: ${f.servicio.nombre}`, campos, 'Confirmar y agendar', async (d) => {
     const ok = await ejecutar(
       () => api('/ordenes', 'POST', { ...d, servicio: f.servicio._id, franja: f._id, clienteId: sesion.usuario.id }),
-      'Orden confirmada'
+      'Orden agendada'
     );
     if (ok) {
       confirmada = true;
@@ -593,9 +593,11 @@ async function solicitarFranja(franjaId) {
     if (!caja) return;
     caja.textContent = seg > 0 ? reloj(seg) : 'Expirado';
     caja.classList.toggle('urgente', seg <= 60);
-    if (seg === 0) {
+    if (seg === 0 && !boton.disabled) {
       boton.disabled = true;
       caja.title = 'El bloqueo expiró: vuelve a elegir la franja';
+      modal.querySelector('.franja-apartada').insertAdjacentHTML('afterend',
+        '<p class="pista">Se acabaron los 10 minutos y el horario se liberó. Cierra y vuelve a elegirlo si sigue libre.</p>');
     }
   };
   pintarCuenta();
@@ -750,7 +752,7 @@ function franjasPrestadorHTML(p, editable) {
     <table class="lista-simple franjas">${visibles.map((f) => `<tr>
       <td><b>${esc(dia(f.fecha))}</b> ${esc(f.horaInicio)}–${esc(f.horaFin)}
         <div class="meta">${esc(f.snapshot?.nombreServicio || nombreDe('servicios', f.servicio))} · ${esc(nombreModalidad(f.modalidad))}${f.zona ? ' · ' + esc(f.zona) : ''}</div></td>
-      <td class="derecha">${f.estado === 'reservada' ? chipEstado('reservada') : editable
+      <td class="derecha">${['bloqueada', 'confirmada'].includes(f.estado) ? chipEstado(f.estado) : editable
         ? `<button class="enlace peligro" data-accion="cancelar-franja" data-id="${f._id}">Quitar</button>` : ''}</td>
     </tr>`).join('')}</table>
     ${franjas.length > visibles.length ? `<p class="meta">y ${franjas.length - visibles.length} más…</p>` : ''}`;

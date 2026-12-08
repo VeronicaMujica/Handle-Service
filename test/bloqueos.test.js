@@ -13,6 +13,8 @@ const Servicio = require('../src/models/Servicio');
 const Disponibilidad = require('../src/models/Disponibilidad');
 const Orden = require('../src/models/Orden');
 const { obtenerAlmacen } = require('../src/config/redis');
+const expiracion = require('../src/services/expiracion');
+const ciclo = require('../src/services/franjas');
 const { hashearPassword } = require('../src/utils/password');
 
 let mongo;
@@ -46,6 +48,7 @@ const libres = (token) => {
 before(async () => {
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(mongo.getUri());
+  await expiracion.suscribir(); // escucha los avisos "expired" del almacén
 });
 
 after(async () => {
@@ -92,7 +95,7 @@ test('un cliente bloquea una franja por 10 minutos y otro no puede tomarla', asy
   assert.equal(otro.status, 409);
 
   // Repetir el bloqueo no lo extiende: devuelve el tiempo que queda.
-  almacen._avanzar(3 * MINUTO);
+  await almacen._avanzar(3 * MINUTO);
   const repetido = await request(app).post(`/api/disponibilidad/${franja._id}/bloqueo`).set(bearer(tokenAna));
   assert.equal(repetido.status, 200);
   assert.equal(repetido.body.segundosRestantes, 420);
@@ -111,10 +114,10 @@ test('un cliente bloquea una franja por 10 minutos y otro no puede tomarla', asy
 
 test('el bloqueo expira solo a los 10 minutos y la franja vuelve a estar libre', async () => {
   await request(app).post(`/api/disponibilidad/${franja._id}/bloqueo`).set(bearer(tokenAna)).expect(201);
-  almacen._avanzar(10 * MINUTO - 1000);
+  await almacen._avanzar(10 * MINUTO - 1000);
   await request(app).post(`/api/disponibilidad/${franja._id}/bloqueo`).set(bearer(tokenLuis)).expect(409);
 
-  almacen._avanzar(1000);
+  await almacen._avanzar(1000);
   assert.equal((await libres(tokenLuis)).body.length, 1);
   const luis = await request(app).post(`/api/disponibilidad/${franja._id}/bloqueo`).set(bearer(tokenLuis));
   assert.equal(luis.status, 201);
@@ -146,7 +149,7 @@ test('confirmar la orden reserva la franja y libera el bloqueo', async () => {
   const programada = new Date(orden.body.fechaProgramada);
   assert.equal(programada.getHours(), 8);
 
-  assert.equal((await Disponibilidad.findById(franja._id)).estado, 'reservada');
+  assert.equal((await Disponibilidad.findById(franja._id)).estado, 'confirmada');
   const estado = await request(app).get(`/api/disponibilidad/${franja._id}/bloqueo`);
   assert.equal(estado.body.bloqueada, false);
   await request(app).post(`/api/disponibilidad/${franja._id}/bloqueo`).set(bearer(tokenLuis)).expect(409);
@@ -177,4 +180,115 @@ test('reglas de quién puede bloquear', async () => {
 
   await Disponibilidad.updateOne({ _id: franja._id }, { estado: 'cancelada' });
   await request(app).post(`/api/disponibilidad/${franja._id}/bloqueo`).set(bearer(tokenAna)).expect(409);
+});
+
+// ---------- Confirmar al agendar / liberar al expirar ----------
+const estadoFranja = async () => (await Disponibilidad.findById(franja._id).lean());
+const bloquearComo = (token) => request(app).post(`/api/disponibilidad/${franja._id}/bloqueo`).set(bearer(token));
+
+test('al bloquear, la franja queda "bloqueada" también en MongoDB', async () => {
+  await bloquearComo(tokenAna).expect(201);
+  const f = await estadoFranja();
+  assert.equal(f.estado, 'bloqueada');
+  assert.equal(String(f.bloqueo.cliente), String(ana._id));
+  assert.ok(new Date(f.bloqueo.expiraEn) > new Date());
+
+  // Quién bloqueó no se revela a terceros.
+  const publica = await request(app).get(`/api/disponibilidad/${franja._id}`);
+  assert.equal(publica.body.estado, 'bloqueada');
+  assert.equal(publica.body.bloqueo.cliente, undefined);
+  const propia = await request(app).get(`/api/disponibilidad/${franja._id}`).set(bearer(tokenAna));
+  assert.equal(propia.body.bloqueo.cliente, String(ana._id));
+});
+
+test('si el bloqueo expira, la franja vuelve sola a "disponible" (aviso de Redis)', async () => {
+  await bloquearComo(tokenAna).expect(201);
+  await almacen._avanzar(10 * MINUTO); // Redis borra la clave y publica "expired"
+  const f = await estadoFranja();
+  assert.equal(f.estado, 'disponible');
+  assert.equal(f.bloqueo, undefined);
+  await bloquearComo(tokenLuis).expect(201);
+});
+
+test('el barrido libera bloqueos vencidos cuyo aviso se perdió', async () => {
+  // Simula una franja que quedó "bloqueada" en MongoDB sin clave en Redis (servidor apagado al vencer).
+  await Disponibilidad.updateOne(
+    { _id: franja._id },
+    { estado: 'bloqueada', bloqueo: { cliente: ana._id, expiraEn: new Date(Date.now() - MINUTO) } }
+  );
+  const liberadas = await ciclo.barrer();
+  assert.ok(liberadas.has(String(franja._id)));
+  assert.equal((await estadoFranja()).estado, 'disponible');
+
+  // Un bloqueo vigente no se toca.
+  await bloquearComo(tokenAna).expect(201);
+  assert.equal((await ciclo.barrer()).size, 0);
+  assert.equal((await estadoFranja()).estado, 'bloqueada');
+});
+
+test('una franja bloqueada con el bloqueo vencido aparece libre y se puede tomar aunque no haya pasado el barrido', async () => {
+  await Disponibilidad.updateOne(
+    { _id: franja._id },
+    { estado: 'bloqueada', bloqueo: { cliente: ana._id, expiraEn: new Date(Date.now() - MINUTO) } }
+  );
+  const lista = await libres(tokenLuis);
+  assert.equal(lista.body.length, 1);
+  assert.equal(lista.body[0].estado, 'disponible');
+  assert.equal(lista.body[0].bloqueo, undefined);
+
+  await Disponibilidad.updateOne(
+    { _id: franja._id },
+    { estado: 'bloqueada', bloqueo: { cliente: ana._id, expiraEn: new Date(Date.now() - MINUTO) } }
+  );
+  await bloquearComo(tokenLuis).expect(201);
+  assert.equal(String((await estadoFranja()).bloqueo.cliente), String((await Usuario.findOne({ email: 'luis@example.com' }))._id));
+});
+
+test('confirmar agenda la orden y deja la franja "confirmada"', async () => {
+  await bloquearComo(tokenAna).expect(201);
+  const orden = await request(app)
+    .post('/api/ordenes')
+    .set(bearer(tokenAna))
+    .send({ servicio: String(servicio._id), franja: franja._id, descripcion: 'Instalar luces' });
+  assert.equal(orden.status, 201, JSON.stringify(orden.body));
+  assert.equal(orden.body.estado, 'agendada');
+  assert.equal(orden.body.precioAcordado, 50000);
+  assert.equal(orden.body.snapshot.tarifa, 50000);
+  assert.deepEqual(orden.body.historialEstados.map((h) => h.estado), ['solicitada', 'agendada']);
+
+  const f = await estadoFranja();
+  assert.equal(f.estado, 'confirmada');
+  assert.equal(String(f.orden), orden.body._id);
+  assert.equal(f.bloqueo, undefined);
+
+  // Ni expira ni se puede volver a bloquear.
+  await almacen._avanzar(10 * MINUTO);
+  assert.equal((await estadoFranja()).estado, 'confirmada');
+  await bloquearComo(tokenLuis).expect(409);
+  await request(app).delete(`/api/disponibilidad/${franja._id}`).set(bearer(tokenJoao)).expect(409);
+
+  // La orden sigue su flujo normal desde "agendada".
+  await request(app)
+    .patch(`/api/ordenes/${orden.body._id}/estado`)
+    .set(bearer(tokenAna))
+    .send({ estado: 'cancelada' })
+    .expect(200);
+  const liberada = await estadoFranja();
+  assert.equal(liberada.estado, 'disponible');
+  assert.equal(liberada.orden, null);
+});
+
+test('soltar el bloqueo devuelve la franja a "disponible"', async () => {
+  await bloquearComo(tokenAna).expect(201);
+  await request(app).delete(`/api/disponibilidad/${franja._id}/bloqueo`).set(bearer(tokenAna)).expect(204);
+  assert.equal((await estadoFranja()).estado, 'disponible');
+});
+
+test('las órdenes sin franja siguen naciendo "solicitada"', async () => {
+  const orden = await request(app)
+    .post('/api/ordenes')
+    .set(bearer(tokenAna))
+    .send({ servicio: String(servicio._id), descripcion: 'Sin franja' });
+  assert.equal(orden.status, 201);
+  assert.equal(orden.body.estado, 'solicitada');
 });

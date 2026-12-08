@@ -31,11 +31,25 @@ const disponibilidadSchema = new Schema(
       required: [true, 'La modalidad es obligatoria'],
     },
     zona: { type: String, trim: true },
+    // disponible -> bloqueada (10 min en Redis) -> confirmada (orden agendada)
+    //                   \-> disponible otra vez si el bloqueo expira o se suelta.
     estado: {
       type: String,
-      enum: ['disponible', 'reservada', 'cancelada'],
+      enum: ['disponible', 'bloqueada', 'confirmada', 'cancelada'],
       default: 'disponible',
     },
+    // Copia del bloqueo de Redis, para que MongoDB refleje quién la tiene y hasta cuándo.
+    bloqueo: {
+      type: new Schema(
+        {
+          cliente: { type: Schema.Types.ObjectId, ref: 'Usuario' },
+          expiraEn: { type: Date },
+        },
+        { _id: false }
+      ),
+      default: undefined,
+    },
+    orden: { type: Schema.Types.ObjectId, ref: 'Orden', default: null },
     // Datos congelados para mostrar la franja sin consultar otras colecciones.
     snapshot: {
       nombrePrestador: { type: String, trim: true },
@@ -63,6 +77,7 @@ disponibilidadSchema.pre('validate', function () {
 
 disponibilidadSchema.index({ prestador: 1, fecha: 1, horaInicio: 1 });
 disponibilidadSchema.index({ servicio: 1, fecha: 1, modalidad: 1, zona: 1 });
+disponibilidadSchema.index({ estado: 1, 'bloqueo.expiraEn': 1 });
 
 module.exports = model('Disponibilidad', disponibilidadSchema);
 module.exports.aMinutos = aMinutos;

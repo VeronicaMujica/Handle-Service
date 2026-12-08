@@ -22,6 +22,7 @@ function almacenRedis(url) {
   });
   cliente.on('error', (error) => console.error('[Redis]', error.message));
   let conexion = null;
+  let suscriptor = null;
 
   async function conectado() {
     if (cliente.isReady) return cliente;
@@ -57,7 +58,30 @@ function almacenRedis(url) {
       const borradas = await r.eval(LIBERAR_SI_DUENO, { keys: [clave], arguments: [valor] });
       return Number(borradas) === 1;
     },
+    // Avisos de Redis cuando vence una clave (keyspace notifications, evento "expired").
+    // Requiere notify-keyspace-events con E y x; se activa aquí si hace falta.
+    async alExpirar(prefijo, callback) {
+      const r = await conectado();
+      try {
+        const actual = (await r.configGet('notify-keyspace-events'))['notify-keyspace-events'] || '';
+        const tieneExpirados = actual.includes('E') && (actual.includes('x') || actual.includes('A'));
+        if (!tieneExpirados) {
+          await r.configSet('notify-keyspace-events', [...new Set(actual + 'Ex')].join(''));
+        }
+      } catch (error) {
+        console.warn('[Redis] no se pudo activar notify-keyspace-events (queda el barrido periodico):', error.message);
+      }
+      if (!suscriptor) {
+        suscriptor = r.duplicate();
+        suscriptor.on('error', (error) => console.error('[Redis suscriptor]', error.message));
+        await suscriptor.connect();
+        await suscriptor.pSubscribe('__keyevent@*__:expired', (clave) => {
+          if (clave.startsWith(prefijo)) callback(clave);
+        });
+      }
+    },
     async cerrar() {
+      if (suscriptor?.isOpen) await suscriptor.quit();
       if (cliente.isOpen) await cliente.quit();
     },
   };
@@ -66,10 +90,16 @@ function almacenRedis(url) {
 function almacenMemoria() {
   const datos = new Map(); // clave -> { valor, vence }
   let desfase = 0; // permite simular el paso del tiempo en las pruebas
+  const oyentes = []; // [prefijo, callback] como los avisos "expired" de Redis
   const ahora = () => Date.now() + desfase;
+  const avisar = (clave) =>
+    Promise.all(oyentes.filter(([prefijo]) => clave.startsWith(prefijo)).map(([, cb]) => cb(clave)));
   const vigente = (clave) => {
     const item = datos.get(clave);
-    if (item && item.vence <= ahora()) datos.delete(clave);
+    if (item && item.vence <= ahora()) {
+      datos.delete(clave);
+      avisar(clave);
+    }
     return datos.get(clave) || null;
   };
 
@@ -91,9 +121,16 @@ function almacenMemoria() {
       if (vigente(clave)?.valor !== String(valor)) return false;
       return datos.delete(clave);
     },
+    async alExpirar(prefijo, callback) {
+      oyentes.push([prefijo, callback]);
+    },
     async cerrar() {},
-    _avanzar(ms) {
+    // Avanza el reloj simulado y, como Redis, avisa de las claves que vencieron.
+    async _avanzar(ms) {
       desfase += ms;
+      const vencidas = [...datos].filter(([, item]) => item.vence <= ahora()).map(([clave]) => clave);
+      for (const clave of vencidas) datos.delete(clave);
+      await Promise.all(vencidas.map(avisar));
     },
     _vaciar() {
       datos.clear();

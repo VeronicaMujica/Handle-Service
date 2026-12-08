@@ -4,9 +4,9 @@ const { autenticar, autenticarOpcional, autorizar } = require('../middlewares/au
 
 const router = Router();
 
-router.get('/', ctrl.listar);
+router.get('/', autenticarOpcional, ctrl.listar);
 router.get('/libres', autenticarOpcional, ctrl.libres);
-router.get('/:id', ctrl.obtener);
+router.get('/:id', autenticarOpcional, ctrl.obtener);
 router.post('/', autenticar, autorizar('prestador', 'admin'), ctrl.registrar);
 router.delete('/:id', autenticar, autorizar('prestador', 'admin'), ctrl.cancelar);
 
