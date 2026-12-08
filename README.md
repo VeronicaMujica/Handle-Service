@@ -5,17 +5,34 @@ Plataforma para contratar servicios comunes y poco comunes. API REST con Node.js
 ## Requisitos
 
 - Node.js 20 o superior
-- MongoDB: instalado localmente, en Docker (`docker compose up -d`) o en MongoDB Atlas
+- MongoDB: instalado localmente (servicio de Windows "MongoDB"), en Docker o en MongoDB Atlas
+- Redis (para bloquear franjas mientras el cliente confirma): en Docker, con Docker Desktop abierto.
+  Sin Redis se puede usar `REDIS_URL=memoria` en el `.env` (solo un proceso; los bloqueos se pierden al reiniciar).
+
+`docker-compose.yml` trae los dos servicios. Levanta solo los que no tengas instalados:
+
+```
+docker compose up -d redis          (si MongoDB ya está instalado en el equipo)
+docker compose up -d                (MongoDB y Redis en Docker)
+```
+
+Si MongoDB está instalado localmente, no uses `docker compose up -d` a secas: el contenedor `mongo`
+intenta usar el mismo puerto y no arranca.
 
 ## Puesta en marcha
 
 ```
 npm install
 copy .env.example .env      (ajustar MONGODB_URI si usan Atlas)
-npm run seed                (carga datos de ejemplo; borra los anteriores)
+docker compose up -d redis  (o REDIS_URL=memoria en el .env)
+npm run seed                (carga datos de ejemplo; BORRA los datos que haya en la base)
 npm run dev                 (servidor en http://localhost:3000)
-npm test                    (pruebas de autenticación y roles, con MongoDB en memoria)
+npm test                    (pruebas con MongoDB y Redis en memoria; no tocan tu base)
 ```
+
+El `seed` solo hace falta la primera vez: si la base ya tiene datos, sáltalo. Al arrancar, la consola
+debe mostrar `[MongoDB] conectado a ...`. Redis se conecta la primera vez que se bloquea una franja; si
+no está disponible, esa acción responde 503 y el resto de la aplicación sigue funcionando.
 
 La interfaz web queda en http://localhost:3000 y la API en http://localhost:3000/api.
 
@@ -55,6 +72,13 @@ seguir solicitando servicios. Un usuario normal no puede indicar el correo de ot
 solo puede aplicar una vez. Sin token sigue el alta pública de siempre; un administrador sí puede
 crear prestadores con cuentas separadas enviando otro `email`.
 
+Lo inverso también es posible: un prestador puede usar su cuenta **también como cliente** para
+contratar servicios, con el botón **Usar también como cliente** (en el detalle de un servicio o en
+su tarjeta de prestador, como **Ser cliente**) o con `POST /api/auth/ser-cliente` y su token. Se añade `cliente` a sus
+`roles` sin quitarle el perfil de prestador; la respuesta trae `token` y `usuario` actualizados.
+Si la cuenta ya es de cliente responde 409. Con los dos roles, el usuario gestiona sus propias
+órdenes como cliente y no puede cotizarse a sí mismo.
+
 ## Colecciones
 
 Los campos nuevos son canónicos; los alias anteriores siguen aceptándose en entradas y salidas para
@@ -67,7 +91,8 @@ no romper clientes existentes (`activa` ↔ `estado`, `esInusual` ↔ `inusual`,
 | `servicios` | `_id`, `nombre`, `descripcion`, `categoria` (nombre), `etiquetas`, `modalidades` (`domicilio`/`remoto`/`local`), `inusual`, `estado` (`activo`/`retirado`). Búsqueda de texto sobre nombre, descripción, etiquetas y categoría (RF-03/RF-04). |
 | `usuarios` | `_id`, `nombre`, `email` (único), `passwordHash`, `roles[]`, `estado` (`activo`/`suspendido`/`bloqueado`), `direcciones[]`, `ciudad`, `zona`, `caracterizacion`, `idiomas[]`, `habilidades[]` y `perfilPrestador` opcional. |
 | `perfilPrestador` (embebido) | `documento`, `zonasCobertura[]`, `modalidades[]`, `servicios[]` (`_id`, `nombre`, `categoria`, `tarifa`), `certificaciones[]` (`nombre`, `institucion`, `fechaEmision`, `fechaVencimiento`, `vigente` — RF-32), `calificacion` (`promedio`, `total`). |
-| `ordenes` | `_id`, `cliente`, `servicio`, `prestador`, `estado`, `snapshot` (nombreCliente, nombrePrestador, nombreServicio, categoria, modalidad, zona, tarifa, inusual, descripcionSolicitud, fechaSolicitud), `cancelacion` (quien, fecha, razon, penalizacion), `calificacion` (puntaje, comentario, fecha). |
+| `disponibilidades` | `_id`, `prestador`, `servicio`, `fecha` (día, a medianoche UTC), `horaInicio`/`horaFin` (`HH:mm`), `modalidad` (`domicilio`/`remoto`/`local`), `zona` (obligatoria salvo en remoto), `estado` (`disponible`/`bloqueada`/`confirmada`/`cancelada`), `bloqueo` (cliente, expiraEn), `orden`, `snapshot` (nombrePrestador, nombreServicio). |
+| `ordenes` | `_id`, `cliente`, `servicio`, `prestador`, `franja` (opcional), `estado`, `snapshot` (nombreCliente, nombrePrestador, nombreServicio, categoria, modalidad, zona, tarifa, inusual, descripcionSolicitud, fechaSolicitud), `cancelacion` (quien, fecha, razon, penalizacion), `calificacion` (puntaje, comentario, fecha). |
 
 El flujo completo de la orden (cotizada, asignada/aceptada, agendada, en ejecución, finalizada,
 pagada, calificada, cancelada, en reclamo) se conserva; `snapshot` congela los datos de la
@@ -89,14 +114,16 @@ handle-service/
 │   ├── server.js            arranque: conecta a MongoDB y levanta Express
 │   ├── app.js               configuracion de Express
 │   ├── config/db.js         conexion a MongoDB
-│   │   └── auth.js          firma y verificacion del JWT
+│   │   ├── auth.js          firma y verificacion del JWT
+│   │   └── redis.js         conexion a Redis (o almacen en memoria con REDIS_URL=memoria)
+│   ├── services/bloqueos.js bloqueo temporal de franjas con TTL
 │   ├── models/              esquemas de Mongoose (prestadores = vista de usuarios)
 │   ├── controllers/         logica de cada endpoint
 │   ├── routes/              rutas por recurso; index.js las agrupa bajo /api
 │   ├── middlewares/         autenticacion, autorizacion y manejo de errores
 │   ├── utils/password.js    hash scrypt y verificacion de contraseñas
 │   └── seed/seed.js         datos de ejemplo
-├── test/                    pruebas de autenticación y roles
+├── test/                    pruebas de la API (auth, reportes, disponibilidad, bloqueos)
 ├── .env.example
 ├── docker-compose.yml
 └── package.json
@@ -106,13 +133,14 @@ handle-service/
 
 | Recurso | Rutas |
 |---|---|
-| Autenticación | `POST /api/auth/registro` · `POST /api/auth/login` · `GET /api/auth/yo` |
+| Autenticación | `POST /api/auth/registro` · `POST /api/auth/login` · `GET /api/auth/yo` · `POST /api/auth/ser-cliente` (prestador que también quiere contratar) |
 | Salud | `GET /api/health` |
 | Categorias | `GET, POST /api/categorias` · `GET, PUT, DELETE /api/categorias/:id` · filtros `estado`, `activa` |
-| Servicios | `GET, POST /api/servicios` · `GET, PUT, DELETE /api/servicios/:id` · filtros `q`, `categoria`, `categoriaId`, `inusual`, `modalidad`, `estado` |
+| Servicios | `GET, POST /api/servicios` · `GET, PUT, DELETE /api/servicios/:id` · filtros `q`, `categoria`, `categoriaId`, `inusual`, `modalidad`, `estado`. No se puede eliminar un servicio con órdenes en curso (409); al eliminarlo, sus horarios libres se cancelan |
 | Prestadores (vista) | `GET, POST /api/prestadores` (el `POST` acepta token para aplicar desde la cuenta actual) · `GET, PUT, DELETE /api/prestadores/:id` · `POST /api/prestadores/:id/certificaciones` · filtros `servicio`, `servicioId`, `zona`, `estado` |
-| Usuarios | `GET, POST /api/usuarios` · `GET, PUT, DELETE /api/usuarios/:id` · filtros `roles`, `ciudad`, `zona`, `estado` |
+| Usuarios | `GET, POST /api/usuarios` · `GET, PUT, DELETE /api/usuarios/:id` · filtros `roles`, `ciudad`, `zona`, `estado`. Requieren sesión: el administrador ve a todos; los demás, solo su propia cuenta |
 | Ordenes | `GET, POST /api/ordenes` · `GET /api/ordenes/:id` · `PATCH /api/ordenes/:id/estado` · acepta `cliente`/`servicio`/`prestador` y `snapshot`, `cancelacion`, `calificacion` |
+| Disponibilidad | `GET, POST /api/disponibilidad` · `GET /api/disponibilidad/libres` (franjas libres) · `GET, POST, DELETE /api/disponibilidad/:id/bloqueo` (bloqueo de 10 min) · `GET, DELETE /api/disponibilidad/:id` · filtros `prestador`, `servicio`, `fecha`, `desde`, `hasta`, `modalidad`, `zona`, `estado` |
 | Imagenes | `POST /api/imagenes` |
 | Reportes | `GET /api/reportes/ranking-prestadores` (solo admin) |
 
@@ -124,3 +152,85 @@ Ranking de prestadores por `perfilPrestador.calificacion.promedio` y número de 
 `calificacionPromedio`, `totalCalificaciones`, `zonas` y `serviciosOfrecidos` como alias.
 
 Filtros disponibles: `?zona=Chapinero&estado=verificado&minCalificacion=4&limite=10`.
+
+## Disponibilidad del prestador
+
+Un prestador (o un administrador) registra franjas horarias por **fecha, servicio, modalidad y zona**
+con `POST /api/disponibilidad`. Se pueden enviar varias franjas del mismo día en una sola petición:
+
+```json
+{
+  "servicio": "<id del servicio>",
+  "fecha": "2026-12-10",
+  "modalidad": "domicilio",
+  "zona": "Chapinero",
+  "franjas": [{ "horaInicio": "08:00", "horaFin": "12:00" }, { "horaInicio": "14:00", "horaFin": "17:30" }]
+}
+```
+
+Reglas: el prestador debe ofrecer el servicio en su perfil; la modalidad debe estar entre las del
+servicio (y las del prestador, si las tiene); en modalidades presenciales la zona es obligatoria y
+debe estar en `zonasCobertura`; no se aceptan fechas pasadas ni franjas que se crucen con otras
+activas del mismo prestador ese día (de cualquier servicio). `DELETE` marca la franja como
+`cancelada` y libera el horario. En la interfaz: **Prestadores → + Disponibilidad**.
+
+### Consultar franjas libres
+
+`GET /api/disponibilidad/libres?servicio=<id>&zona=Chapinero&desde=2026-12-10&hasta=2026-12-16`
+(público). `servicio`, `desde` y `hasta` son obligatorios (rango máximo de 90 días); `zona` y
+`modalidad` son opcionales. Una franja se considera libre cuando:
+
+- está en estado `disponible` y no ha terminado (no se devuelven días ni horas ya pasados);
+- su prestador no está suspendido;
+- el prestador no tiene una orden `asignada`, `aceptada`, `agendada` o `en_ejecucion` con
+  `fechaProgramada` dentro de la franja.
+
+Las franjas remotas se incluyen al buscar por zona, porque no dependen de ella (para excluirlas, filtra
+con `modalidad=domicilio` o `modalidad=local`). Cada resultado trae `dia`, el prestador (`nombre`,
+`calificacion`), el servicio y la `tarifa`/`unidad` de su oferta, ordenados por fecha y hora.
+En la interfaz: abre un servicio → **Ver horarios libres**; **Solicitar** crea la orden con la
+fecha, modalidad y zona de la franja ya llenas.
+
+### Bloqueo temporal mientras el cliente confirma (Redis con TTL)
+
+Cuando un cliente elige una franja libre, se aparta para él durante **10 minutos** con una clave en
+Redis: `SET bloqueo:franja:<idFranja> <idCliente> NX EX 600`. `NX` garantiza que solo un cliente la
+obtiene; el `EX` hace que Redis la borre sola si el cliente no confirma.
+
+| Ruta | Quién | Qué hace |
+|---|---|---|
+| `POST /api/disponibilidad/:id/bloqueo` | cliente o admin | Bloquea la franja (201). Si ya es suya devuelve el tiempo restante sin extenderlo (200). Si la tiene otro cliente: 409. |
+| `GET /api/disponibilidad/:id/bloqueo` | público | `{ bloqueada, segundosRestantes, expiraEn, propia }`; el id del cliente solo se muestra a él o a un admin. |
+| `DELETE /api/disponibilidad/:id/bloqueo` | dueño del bloqueo | Lo suelta antes de tiempo (borrado atómico con un script Lua que compara el dueño). |
+| `POST /api/ordenes` con `franja` | cliente | **Confirma y agenda**: exige un bloqueo vigente del mismo cliente; la orden nace `agendada` con el prestador, fecha/hora, modalidad, zona y tarifa de la franja (sin cotización), la franja pasa a `confirmada` y se libera la clave de Redis. |
+
+- Mientras está bloqueada, la franja no aparece en `/libres` para otros (el dueño la ve con
+  `bloqueadaPorMi: true`) y el prestador no puede quitarla.
+- Cancelar una orden con franja la devuelve a `disponible`. Las órdenes sin franja siguen el flujo
+  de siempre (nacen `solicitada` y pasan por cotización).
+- Si Redis no responde, bloquear y confirmar responden 503; la consulta de franjas libres sigue
+  funcionando sin ocultar bloqueos.
+- En la interfaz: **Ver horarios libres → Solicitar** bloquea la franja y muestra una cuenta regresiva;
+  al cerrar el formulario sin confirmar se libera el bloqueo.
+
+### Ciclo de vida de la franja
+
+```
+disponible --bloquear (10 min)--> bloqueada --confirmar: orden agendada--> confirmada
+     ^                                |                                          |
+     +---- expira o el cliente lo suelta                cancelar la orden -------+
+```
+
+El estado vive en MongoDB y el bloqueo en Redis, que decide cuándo vence. Si el cliente no confirma
+en 10 minutos, la franja vuelve sola a `disponible`:
+
+1. **Aviso de Redis**: el servidor se suscribe al evento `expired` (keyspace notifications) y, cuando
+   vence `bloqueo:franja:<id>`, libera la franja. Al arrancar activa `notify-keyspace-events Ex` si
+   hace falta; `docker-compose.yml` ya arranca Redis con esa opción.
+2. **Barrido de respaldo** cada minuto (`BARRIDO_BLOQUEOS_MS`): libera las franjas `bloqueadas` que
+   ya no tienen clave en Redis, por si algún aviso se perdió (por ejemplo, con el servidor apagado).
+3. **Al consultar**: `/libres`, bloquear y confirmar también revisan la clave, así que un bloqueo
+   vencido nunca impide tomar la franja aunque el barrido aún no haya pasado.
+
+La liberación solo ocurre si el bloqueo sigue siendo el mismo que venció (mismo cliente y
+vencimiento), para no pisar un bloqueo nuevo de otro cliente.

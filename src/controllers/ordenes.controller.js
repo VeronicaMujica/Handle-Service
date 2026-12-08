@@ -1,6 +1,9 @@
 const Orden = require('../models/Orden');
 const Usuario = require('../models/Usuario');
 const Servicio = require('../models/Servicio');
+const Disponibilidad = require('../models/Disponibilidad');
+const bloqueos = require('../services/bloqueos');
+const ciclo = require('../services/franjas');
 const { ErrorHttp } = require('../middlewares/errores');
 const { tieneRol } = require('../middlewares/autenticacion');
 
@@ -16,11 +19,15 @@ function puedeCrearOrden(req) {
   return esAdmin(req) || tieneRol(req, 'cliente');
 }
 
+// Una misma persona puede ser cliente y prestador: los permisos de ambos roles se suman.
+function esClienteDe(req, orden) {
+  return tieneRol(req, 'cliente') && idDe(orden.cliente || orden.clienteId) === req.auth.id;
+}
+
 async function esVisible(req, orden) {
   if (esAdmin(req)) return true;
-  if (tieneRol(req, 'cliente') && !tieneRol(req, 'prestador')) {
-    return idDe(orden.cliente || orden.clienteId) === req.auth.id;
-  }
+  if (esClienteDe(req, orden)) return true;
+  if (!tieneRol(req, 'prestador')) return false;
   if (orden.estado === 'solicitada') return true;
   const cotizo = orden.historialEstados.some(
     (h) => h.actor?.tipo === 'prestador' && idDe(h.actor.id) === req.auth.id
@@ -31,14 +38,17 @@ async function esVisible(req, orden) {
 function puedeCambiar(req, orden, estado) {
   if (esAdmin(req)) return true;
   const actual = orden.estado;
-  if (tieneRol(req, 'prestador')) {
+  // Como prestador (nunca sobre una orden propia como cliente: no puede cotizarse a sí mismo).
+  if (tieneRol(req, 'prestador') && !esClienteDe(req, orden)) {
     if (actual === 'solicitada' && estado === 'cotizada') return true;
-    return (
+    if (
       idDe(orden.prestador || orden.prestadorId) === req.auth.id &&
       ['agendada', 'en_ejecucion', 'finalizada'].includes(estado)
-    );
+    ) {
+      return true;
+    }
   }
-  if (tieneRol(req, 'cliente') && idDe(orden.cliente || orden.clienteId) === req.auth.id) {
+  if (esClienteDe(req, orden)) {
     return [
       'agendada',
       'asignada',
@@ -73,6 +83,7 @@ async function crear(req, res) {
     zona,
     direccion,
     fechaProgramada,
+    franja: idFranja,
   } = req.body;
 
   let idCliente;
@@ -90,23 +101,97 @@ async function crear(req, res) {
     throw new ErrorHttp(400, 'El servicio indicado no existe');
   }
 
-  const orden = await Orden.create({
-    cliente: idCliente,
-    clienteId: idCliente,
-    servicio: idServicio,
-    servicioId: idServicio,
-    descripcion: descripcion || descripcionSolicitud,
-    modalidad,
-    zona,
-    direccion,
-    fechaProgramada,
-    estado: 'solicitada',
-    snapshot: { descripcionSolicitud: descripcion || descripcionSolicitud, modalidad, zona },
-    historialEstados: [
-      { estado: 'solicitada', actor: { tipo: 'cliente', id: idCliente }, nota: 'Orden creada' },
-    ],
-  });
+  // Con franja: el cliente confirma un horario concreto, así que la orden nace "agendada"
+  // con el prestador, la fecha y la tarifa de esa franja (no hay cotización).
+  const { franja, dueno } = idFranja
+    ? await confirmarFranja(req, idFranja, idCliente, idServicio)
+    : { franja: null, dueno: null };
+
+  let orden;
+  try {
+    const datos = franja ? await datosDeFranja(franja, idServicio) : { modalidad, zona, fechaProgramada };
+    const actor = { tipo: 'cliente', id: idCliente };
+    orden = await Orden.create({
+      cliente: idCliente,
+      clienteId: idCliente,
+      servicio: idServicio,
+      servicioId: idServicio,
+      descripcion: descripcion || descripcionSolicitud,
+      direccion,
+      ...datos,
+      franja: franja?._id || null,
+      estado: franja ? 'agendada' : 'solicitada',
+      snapshot: {
+        descripcionSolicitud: descripcion || descripcionSolicitud,
+        modalidad: datos.modalidad,
+        zona: datos.zona,
+        ...(franja ? { nombrePrestador: franja.snapshot?.nombrePrestador, tarifa: datos.precioAcordado } : {}),
+      },
+      historialEstados: franja
+        ? [
+            { estado: 'solicitada', actor, nota: 'Orden creada desde una franja de disponibilidad' },
+            { estado: 'agendada', actor, nota: `Franja ${franja.horaInicio}-${franja.horaFin} confirmada` },
+          ]
+        : [{ estado: 'solicitada', actor, nota: 'Orden creada' }],
+    });
+  } catch (error) {
+    // Si la orden no se pudo crear, la franja vuelve a quedar disponible.
+    if (franja) await ciclo.devolver(franja._id);
+    throw error;
+  }
+
+  if (franja) {
+    await Disponibilidad.updateOne({ _id: franja._id }, { orden: orden._id });
+    // El bloqueo ya cumplió su función: la franja quedó confirmada en MongoDB.
+    await bloqueos.liberar(franja._id, dueno).catch(() => {});
+  }
   res.status(201).json(orden);
+}
+
+function inicioDeFranja(franja) {
+  const [a, m, d] = franja.fecha.toISOString().slice(0, 10).split('-').map(Number);
+  const [h, min] = franja.horaInicio.split(':').map(Number);
+  return new Date(a, m - 1, d, h, min); // hora local, como el formulario de la orden
+}
+
+async function datosDeFranja(franja, idServicio) {
+  const prestador = await Usuario.findById(franja.prestador).select('perfilPrestador').lean();
+  const oferta = prestador?.perfilPrestador?.servicios?.find((s) => String(s._id) === String(idServicio));
+  return {
+    prestador: franja.prestador,
+    prestadorId: franja.prestador,
+    modalidad: franja.modalidad,
+    zona: franja.zona,
+    fechaProgramada: inicioDeFranja(franja),
+    precioAcordado: oferta?.tarifa ?? oferta?.tarifaBase,
+  };
+}
+
+// Confirmar al agendar: el cliente debe tener el bloqueo vigente en Redis y la franja
+// debe seguir "bloqueada" por él en MongoDB; pasa a "confirmada" de forma atómica.
+async function confirmarFranja(req, idFranja, idCliente, idServicio) {
+  const franja = await Disponibilidad.findById(idFranja);
+  if (!franja) throw new ErrorHttp(404, 'La franja indicada no existe');
+  if (String(franja.servicio) !== String(idServicio)) {
+    throw new ErrorHttp(400, 'La franja no corresponde al servicio de la orden');
+  }
+
+  const bloqueo = await bloqueos.consultar(franja._id);
+  const dueno = bloqueo?.cliente;
+  const permitido = dueno === String(idCliente) || (esAdmin(req) && dueno === req.auth.id);
+  if (!permitido) {
+    if (!bloqueo) await ciclo.alExpirar(franja._id); // deja la franja libre si quedó bloqueada
+    throw new ErrorHttp(
+      409,
+      bloqueo
+        ? 'Otro cliente está confirmando esta franja'
+        : 'El bloqueo de la franja no existe o expiró (10 minutos); vuelve a seleccionarla'
+    );
+  }
+
+  const confirmada = await ciclo.confirmar(franja._id, dueno);
+  if (!confirmada) throw new ErrorHttp(409, 'La franja ya no está disponible');
+  return { franja: confirmada, dueno };
 }
 
 async function listar(req, res) {
@@ -116,19 +201,22 @@ async function listar(req, res) {
     if (cliente || clienteId) filtro.cliente = cliente || clienteId;
     if (prestador || prestadorId) filtro.prestador = prestador || prestadorId;
     if (estado) filtro.estado = estado;
-  } else if (tieneRol(req, 'cliente') && !tieneRol(req, 'prestador')) {
-    filtro.cliente = req.auth.id;
-    if (req.query.estado) filtro.estado = req.query.estado;
   } else {
-    filtro.$or = [
-      { prestador: req.auth.id },
-      { prestadorId: req.auth.id },
-      { estado: 'solicitada' },
-      {
-        'historialEstados.actor.tipo': 'prestador',
-        'historialEstados.actor.id': req.auth.id,
-      },
-    ];
+    const condiciones = [];
+    if (tieneRol(req, 'cliente')) condiciones.push({ cliente: req.auth.id });
+    if (tieneRol(req, 'prestador')) {
+      condiciones.push(
+        { prestador: req.auth.id },
+        { prestadorId: req.auth.id },
+        { estado: 'solicitada' },
+        {
+          'historialEstados.actor.tipo': 'prestador',
+          'historialEstados.actor.id': req.auth.id,
+        }
+      );
+    }
+    if (condiciones.length === 0) return res.json([]);
+    filtro.$or = condiciones;
     if (req.query.estado) filtro.estado = req.query.estado;
   }
 
@@ -222,15 +310,23 @@ async function cambiarEstado(req, res) {
 
   if (estado === 'cancelada') {
     orden.cancelacion = {
-      quien: esAdmin(req) ? 'sistema' : req.auth.tipo === 'prestador' ? 'prestador' : 'cliente',
+      quien: esAdmin(req) ? 'sistema' : esClienteDe(req, orden) ? 'cliente' : 'prestador',
       fecha: new Date(),
       razon,
       penalizacion: penalizacion ?? calcularPenalizacion(orden),
     };
   }
-  if (estado === 'calificada') await registrarCalificacion(orden, puntaje, comentario);
+  // Al cancelar, la franja confirmada vuelve a ofrecerse.
+  if (estado === 'cancelada' && orden.franja) await ciclo.devolver(orden.franja);
+  if (estado === 'calificada') {
+    const valor = Number(puntaje);
+    if (!Number.isInteger(valor) || valor < 1 || valor > 5) {
+      throw new ErrorHttp(400, 'Para calificar indica un puntaje entero de 1 a 5');
+    }
+    await registrarCalificacion(orden, valor, comentario);
+  }
 
-  const tipoActor = req.auth.tipo === 'usuario' ? 'cliente' : req.auth.tipo;
+  const tipoActor = esClienteDe(req, orden) ? 'cliente' : tieneRol(req, 'prestador') ? 'prestador' : 'cliente';
   const actor = esAdmin(req) ? { tipo: 'sistema' } : { tipo: tipoActor, id: req.auth.id };
   orden.estado = estado;
   orden.historialEstados.push({ estado, actor, nota });

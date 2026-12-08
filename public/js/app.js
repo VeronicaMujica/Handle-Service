@@ -4,6 +4,12 @@ const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const dinero = (n) => '$' + Number(n || 0).toLocaleString('es-CO');
 const fecha = (d) => (d ? new Date(d).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+const hoyISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+// Las franjas guardan la fecha a medianoche UTC: se muestra sin convertir a la zona local.
+const dia = (d) => new Date(d).toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 const lista = (texto) => String(texto || '').split(',').map((t) => t.trim()).filter(Boolean);
 
 const sesion = {
@@ -49,7 +55,7 @@ function aplicarSesion() {
   document.body.dataset.sesion = sesion.usuario ? '1' : '0';
   document.body.dataset.rol = rolVisible();
   $('#sesion').textContent = sesion.usuario
-    ? `${sesion.usuario.nombre} · ${rolVisible()}`
+    ? `${sesion.usuario.nombre} · ${{ usuario: 'cliente' }[rolVisible()] || rolVisible()}`
     : '';
   $('#sesionBoton').textContent = sesion.usuario ? 'Salir' : 'Ingresar';
   document.querySelectorAll('[data-rol-permitido]').forEach((el) => {
@@ -130,7 +136,7 @@ async function ejecutar(accion, mensajeOk) {
 }
 
 // ---------- Estado ----------
-const estado = { categorias: [], servicios: [], prestadores: [], usuarios: [], ordenes: [] };
+const estado = { categorias: [], servicios: [], prestadores: [], usuarios: [], ordenes: [], disponibilidad: [] };
 const filtros = { q: '', inusual: false, modalidad: '', categoriaId: '' };
 let resultados = []; // servicios que devuelve la busqueda
 
@@ -150,7 +156,7 @@ const TRANSICIONES = {
 const COLOR_ESTADO = {
   solicitada: 'ambar', cotizada: 'ambar', asignada: 'azul', aceptada: 'azul', agendada: 'azul', en_ejecucion: 'azul',
   finalizada: 'verde', pagada: 'verde', calificada: 'verde', cancelada: 'rojo', en_reclamo: 'rojo',
-  verificado: 'verde', pendiente: 'ambar', suspendido: 'rojo',
+  verificado: 'verde', pendiente: 'ambar', suspendido: 'rojo', bloqueada: 'ambar', confirmada: 'verde',
 };
 const textoEstado = (e) => String(e).replace('_', ' ');
 const ACCION = {
@@ -172,7 +178,7 @@ const SIGUIENTE = {
 const chipEstado = (e) => `<span class="estado ${COLOR_ESTADO[e] || ''}">${esc(textoEstado(e))}</span>`;
 
 const porId = (coleccion, id) => estado[coleccion].find((x) => x._id === String(id?._id || id));
-const nombreDe = (coleccion, id) => porId(coleccion, id)?.nombre || '(eliminado)';
+const nombreDe = (coleccion, id, respaldo) => porId(coleccion, id)?.nombre || respaldo || '(eliminado)';
 
 function ofertasDe(servicioId) {
   return estado.prestadores
@@ -182,13 +188,13 @@ function ofertasDe(servicioId) {
 }
 
 async function cargarTodo() {
-  const [categorias, servicios, prestadores, usuarios, ordenes] = await Promise.all([
-    api('/categorias'), api('/servicios'), api('/prestadores'), api('/usuarios'),
-    api('/ordenes').catch(() => []),
+  const [categorias, servicios, prestadores, usuarios, ordenes, disponibilidad] = await Promise.all([
+    api('/categorias'), api('/servicios'), api('/prestadores'), sesion.token ? api('/usuarios').catch(() => []) : [],
+    sesion.token ? api('/ordenes').catch(() => []) : [],
+    api('/disponibilidad?desde=' + hoyISO()).catch(() => []),
   ]);
-  Object.assign(estado, { categorias, servicios, prestadores, usuarios, ordenes });
+  Object.assign(estado, { categorias, servicios, prestadores, usuarios, ordenes, disponibilidad });
   await buscar(false);
-  pintarClientes();
   pintar();
 }
 
@@ -200,15 +206,6 @@ async function buscar(repintar = true) {
   if (filtros.categoriaId) p.set('categoriaId', filtros.categoriaId);
   resultados = await api('/servicios?' + p);
   if (repintar) pintar();
-}
-
-function pintarClientes() {
-  const sel = $('#clienteActual');
-  const actual = esCliente() ? sesion.usuario.id : sel.value || localStorage.getItem('clienteActual');
-  sel.innerHTML = estado.usuarios.length
-    ? estado.usuarios.map((u) => `<option value="${u._id}">${esc(u.nombre)}</option>`).join('')
-    : '<option value="">(sin clientes)</option>';
-  if (estado.usuarios.some((u) => u._id === actual)) sel.value = actual;
 }
 
 // ---------- Formularios ----------
@@ -267,7 +264,18 @@ function abrirFormulario(titulo, campos, textoBoton, alEnviar, htmlPrevio = '') 
   modal.innerHTML = `<button type="button" class="cerrar" data-cerrar aria-label="Cerrar">×</button><h2>${esc(titulo)}</h2>${htmlPrevio}${formularioHTML(campos, textoBoton, true)}`;
   modal.querySelector('form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    if (await alEnviar(leerFormulario(ev.target, campos))) modal.close();
+    const form = ev.target;
+    // Evita enviar dos veces (doble clic o Enter + clic) mientras se procesa.
+    if (form.dataset.enviando) return;
+    form.dataset.enviando = '1';
+    const boton = form.querySelector('.acciones .oscuro');
+    if (boton) boton.disabled = true;
+    try {
+      if (await alEnviar(leerFormulario(form, campos))) modal.close();
+    } finally {
+      delete form.dataset.enviando;
+      if (boton) boton.disabled = false;
+    }
   });
   modal.showModal();
   modal.querySelector('form input, form select, form textarea')?.focus();
@@ -333,7 +341,8 @@ const camposServicio = (s = {}) => [
 const datosServicio = (d) => ({ ...d, etiquetas: lista(d.etiquetas) });
 
 const camposPrestador = (p = {}) => {
-  const datos = { ...(sesion.usuario || {}), ...p };
+  // Un cliente aplica con su propia cuenta (datos precargados); el admin registra a otra persona.
+  const datos = { ...(sesion.usuario && !esAdmin() ? sesion.usuario : {}), ...p };
   return [
     { nombre: 'nombre', etiqueta: 'Nombre', requerido: true, valor: datos.nombre },
     { nombre: 'email', etiqueta: 'Correo', tipo: 'email', requerido: true, valor: datos.email },
@@ -431,10 +440,21 @@ function verServicio(id) {
     <div class="acciones" style="display:flex;align-items:center;margin-top:24px">
       ${propio ? `<button class="enlace peligro" data-accion="eliminar-servicio" data-id="${id}" style="margin-right:auto">Eliminar</button>
       <button class="boton" data-accion="editar-servicio" data-id="${id}">Editar</button>` : '<span style="margin-right:auto"></span>'}
+      <button class="boton" data-accion="horarios-libres" data-id="${id}">Ver horarios libres</button>
       ${puedeSolicitar
         ? `<button class="boton oscuro" autofocus data-accion="solicitar" data-id="${id}">Solicitar</button>`
-        : '<button class="boton oscuro" autofocus data-accion="abrir-sesion">Ingresar para solicitar</button>'}
+        : sesion.usuario
+          ? (esPrestador()
+            ? `<button class="boton oscuro" data-accion="ser-cliente" data-id="${id}" title="Tu cuenta podrá contratar servicios sin dejar de ser prestador">Usar también como cliente</button>`
+            : '<span class="meta">Solo las cuentas de cliente pueden solicitar servicios</span>')
+          : '<button class="boton oscuro" autofocus data-accion="abrir-sesion">Ingresar para solicitar</button>'}
     </div>`);
+}
+
+// Un prestador suma el rol de cliente a su cuenta (sin dejar de ser prestador).
+async function usarComoCliente(idServicio) {
+  const ok = await ejecutar(async () => guardarSesion(await api('/auth/ser-cliente', 'POST')), 'Listo: ahora también puedes contratar servicios');
+  if (ok && idServicio) verServicio(idServicio);
 }
 
 function solicitarServicio(id) {
@@ -459,6 +479,146 @@ function solicitarServicio(id) {
     if (ok) location.hash = '#ordenes';
     return ok;
   }, `<p class="meta">Cliente: ${esc(nombreDe('usuarios', clienteId))}</p>`);
+}
+
+// ---------- Horarios libres de un servicio ----------
+const consultaLibres = { zona: '', modalidad: '', desde: '', hasta: '' };
+let franjasLibres = [];
+
+function sumarDias(iso, n) {
+  const d = new Date(iso + 'T00:00:00');
+  d.setDate(d.getDate() + n);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function resultadosLibresHTML() {
+  if (!franjasLibres.length) return '<p class="vacio">No hay franjas libres con esos filtros. Prueba con otra zona o amplía las fechas.</p>';
+  const porDia = new Map();
+  for (const f of franjasLibres) porDia.set(f.dia, [...(porDia.get(f.dia) || []), f]);
+  return [...porDia].map(([d, franjas]) => `
+    <h4 class="subtitulo">${esc(dia(d))}</h4>
+    <table class="lista-simple franjas">${franjas.map((f) => `<tr>
+      <td><b>${esc(f.horaInicio)}–${esc(f.horaFin)}</b> · ${esc(f.prestador.nombre)}${f.prestador.calificacion?.total ? ` <span class="meta">★ ${Number(f.prestador.calificacion.promedio).toFixed(1)}</span>` : ''}
+        <div class="meta">${esc(nombreModalidad(f.modalidad))}${f.zona ? ' · ' + esc(f.zona) : ''}${f.tarifa != null ? ` · ${dinero(f.tarifa)}${f.unidad ? ' / ' + esc(f.unidad) : ''}` : ''}</div></td>
+      <td class="derecha"><button class="boton mini oscuro" data-accion="solicitar-franja" data-id="${f._id}">${f.bloqueadaPorMi ? "Continuar" : "Solicitar"}</button></td>
+    </tr>`).join('')}</table>`).join('');
+}
+
+async function horariosLibres(servicioId) {
+  const s = estado.servicios.find((x) => x._id === servicioId);
+  if (!consultaLibres.desde || consultaLibres.desde < hoyISO()) {
+    consultaLibres.desde = hoyISO();
+    consultaLibres.hasta = sumarDias(hoyISO(), 6);
+  }
+  const zonas = [...new Set(ofertasDe(servicioId).flatMap(({ prestador }) => prestador.zonas || []))].sort();
+  const modalidades = MODALIDADES.filter(([v]) => s.modalidades.includes(v));
+  abrirModal(`
+    <h2>Horarios libres: ${esc(s.nombre)}</h2>
+    <form class="formulario" id="formLibres" data-servicio="${servicioId}">
+      <label class="campo"><span>Zona</span>
+        <input name="zona" list="zonasLibres" value="${esc(consultaLibres.zona)}" placeholder="Todas las zonas" autocomplete="off">
+        <datalist id="zonasLibres">${zonas.map((z) => `<option value="${esc(z)}">`).join('')}</datalist></label>
+      <label class="campo"><span>Modalidad</span><select name="modalidad">
+        <option value="">Cualquiera</option>${modalidades.map(([v, t]) => `<option value="${v}" ${consultaLibres.modalidad === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="campo"><span>Desde *</span><input type="date" name="desde" min="${hoyISO()}" value="${consultaLibres.desde}" required></label>
+      <label class="campo"><span>Hasta *</span><input type="date" name="hasta" min="${hoyISO()}" value="${consultaLibres.hasta}" required></label>
+      <div class="acciones"><button class="boton oscuro">Buscar horarios</button></div>
+    </form>
+    <p class="meta">Las franjas remotas aparecen en cualquier zona.</p>
+    <div id="resultadosLibres"><p class="meta">Buscando…</p></div>`);
+
+  const form = $('#formLibres');
+  const buscarLibres = async () => {
+    Object.assign(consultaLibres, {
+      zona: form.elements.zona.value.trim(),
+      modalidad: form.elements.modalidad.value,
+      desde: form.elements.desde.value,
+      hasta: form.elements.hasta.value,
+    });
+    const p = new URLSearchParams({ servicio: servicioId, desde: consultaLibres.desde, hasta: consultaLibres.hasta });
+    if (consultaLibres.zona) p.set('zona', consultaLibres.zona);
+    if (consultaLibres.modalidad) p.set('modalidad', consultaLibres.modalidad);
+    const caja = $('#resultadosLibres');
+    try {
+      franjasLibres = await api('/disponibilidad/libres?' + p);
+      caja.innerHTML = `<p class="meta">${franjasLibres.length} franja${franjasLibres.length === 1 ? '' : 's'} libre${franjasLibres.length === 1 ? '' : 's'}</p>${resultadosLibresHTML()}`;
+    } catch (error) {
+      franjasLibres = [];
+      caja.innerHTML = `<p class="vacio">${esc(error.message)}</p>`;
+    }
+  };
+  form.addEventListener('submit', (ev) => { ev.preventDefault(); buscarLibres(); });
+  form.elements.desde.addEventListener('change', () => {
+    if (form.elements.hasta.value < form.elements.desde.value) form.elements.hasta.value = form.elements.desde.value;
+  });
+  await buscarLibres();
+}
+
+const reloj = (seg) => `${Math.floor(seg / 60)}:${String(seg % 60).padStart(2, '0')}`;
+
+// Al elegir una franja se bloquea 10 minutos en Redis; la orden se confirma dentro de ese tiempo.
+async function solicitarFranja(franjaId) {
+  const f = franjasLibres.find((x) => x._id === franjaId);
+  if (!f) return;
+  if (!sesion.usuario) return abrirSesion();
+  if (!(esCliente() || esAdmin())) return aviso('Ingresa como cliente para solicitar servicios', true);
+
+  let bloqueo;
+  try {
+    bloqueo = await api(`/disponibilidad/${f._id}/bloqueo`, 'POST');
+  } catch (error) {
+    aviso(error.message, true);
+    return horariosLibres(f.servicio._id); // refresca: la franja pudo ser tomada
+  }
+
+  const vence = Date.now() + bloqueo.segundosRestantes * 1000;
+  let confirmada = false;
+  const campos = [
+    { nombre: 'descripcion', etiqueta: '¿Qué necesitas exactamente?', tipo: 'textarea', requerido: true, ancho: true },
+    { nombre: 'direccion', etiqueta: f.modalidad === 'remoto' ? 'Enlace o datos de contacto' : 'Dirección', ancho: true },
+  ];
+  const resumen = `
+    <div class="franja-apartada">
+      <div><b>${esc(dia(f.dia))} · ${esc(f.horaInicio)}–${esc(f.horaFin)}</b>
+        <div class="meta">${esc(f.prestador.nombre)} · ${esc(nombreModalidad(f.modalidad))}${f.zona ? ' · ' + esc(f.zona) : ''}${f.tarifa != null ? ' · ' + dinero(f.tarifa) : ''}</div></div>
+      <div class="cuenta" id="cuentaRegresiva" aria-live="polite"></div>
+    </div>
+    <p class="meta">Apartamos este horario para ti mientras confirmas. Al confirmar, la orden queda <b>agendada</b> con este prestador y tarifa. Si no confirmas a tiempo, el horario se libera.</p>`;
+
+  abrirFormulario(`Confirmar: ${f.servicio.nombre}`, campos, 'Confirmar y agendar', async (d) => {
+    const ok = await ejecutar(
+      () => api('/ordenes', 'POST', { ...d, servicio: f.servicio._id, franja: f._id, clienteId: sesion.usuario.id }),
+      'Orden agendada'
+    );
+    if (ok) {
+      confirmada = true;
+      location.hash = '#ordenes';
+    }
+    return ok;
+  }, resumen);
+
+  const modal = $('#modal');
+  const boton = modal.querySelector('form button:not([type=button])');
+  const pintarCuenta = () => {
+    const seg = Math.max(0, Math.round((vence - Date.now()) / 1000));
+    const caja = $('#cuentaRegresiva');
+    if (!caja) return;
+    caja.textContent = seg > 0 ? reloj(seg) : 'Expirado';
+    caja.classList.toggle('urgente', seg <= 60);
+    if (seg === 0 && !boton.disabled) {
+      boton.disabled = true;
+      caja.title = 'El bloqueo expiró: vuelve a elegir la franja';
+      modal.querySelector('.franja-apartada').insertAdjacentHTML('afterend',
+        '<p class="pista">Se acabaron los 10 minutos y el horario se liberó. Cierra y vuelve a elegirlo si sigue libre.</p>');
+    }
+  };
+  pintarCuenta();
+  const intervalo = setInterval(pintarCuenta, 1000);
+  modal.addEventListener('close', () => {
+    clearInterval(intervalo);
+    // Si el cliente se arrepiente, se suelta el bloqueo para que otros puedan tomar la franja.
+    if (!confirmada && Date.now() < vence) api(`/disponibilidad/${f._id}/bloqueo`, 'DELETE').catch(() => {});
+  }, { once: true });
 }
 
 // ---------- Vista: Publicar ----------
@@ -493,7 +653,7 @@ function vistaPublicar() {
     <div class="panel" id="panelPublicar"><form class="formulario">
       ${paso(1, '¿Quién lo ofrece?')}
       ${campoHTML(campoPrestador())}
-      <div class="campo"><span>¿No estás en la lista?</span><button type="button" class="boton" data-accion="nuevo-prestador">Registrar nuevo prestador</button></div>
+      ${esAdmin() ? '<div class="campo"><span>¿No está en la lista?</span><button type="button" class="boton" data-accion="nuevo-prestador">Registrar nuevo prestador</button></div>' : ''}
       ${paso(2, '¿Qué ofreces?')}
       ${camposServicio().map(campoHTML).join('')}
       ${paso(3, '¿Cuánto cobras?')}
@@ -518,6 +678,14 @@ async function publicar(form) {
 }
 
 // ---------- Vista: Prestadores ----------
+// Botón para sumar un prestador, según quién mira: sin sesión se registra, un cliente aplica
+// con su propia cuenta y el administrador registra a otros. Un prestador ya lo es: no se muestra.
+function botonNuevoPrestador(clase = 'boton oscuro') {
+  if (sesion.usuario && esPrestador() && !esAdmin()) return '';
+  const texto = !sesion.usuario ? 'Registrarme como prestador' : esAdmin() ? 'Registrar prestador' : 'Aplicar como prestador';
+  return `<button type="button" class="${clase}" data-accion="nuevo-prestador">${texto}</button>`;
+}
+
 const puedeEditarPrestador = (p) => Boolean(sesion.usuario && (
   esAdmin() || (esPrestador() && sesion.usuario.id === p._id)
 ));
@@ -530,18 +698,21 @@ function vistaPrestadores() {
         ${chipEstado(p.estado)}
       </div>
       ${p.descripcion ? `<p class="resumen">${esc(p.descripcion)}</p>` : ''}
-      ${p.serviciosOfrecidos.length ? `<table class="lista-simple">${p.serviciosOfrecidos.map((o) => `<tr><td>${esc(nombreDe('servicios', o.servicioId))}</td>
+      ${p.serviciosOfrecidos.length ? `<table class="lista-simple">${p.serviciosOfrecidos.map((o) => `<tr><td>${esc(nombreDe('servicios', o.servicioId, (p.servicios || []).find((x) => x._id === o.servicioId)?.nombre))}${porId('servicios', o.servicioId) ? '' : ' <span class="meta">(retirado)</span>'}</td>
         <td class="derecha"><b>${dinero(o.tarifaBase)}</b> <span class="meta">/ ${esc(o.unidad)}</span></td></tr>`).join('')}</table>` : '<p class="meta">Aún no ofrece servicios.</p>'}
       ${p.certificaciones.length ? `<div class="etiquetas">${p.certificaciones.map((c) => `<span>${esc(c.nombre || c.titulo)}${(c.vigente ?? c.verificada) ? ' ✓' : ''}</span>`).join('')}</div>` : ''}
+      ${franjasPrestadorHTML(p, editable)}
       <div class="tarjeta-pie"><div class="fila-botones">
         ${editable ? `<button class="enlace" data-accion="ofrecer" data-id="${p._id}">+ Servicio</button>
+        <button class="enlace" data-accion="disponibilidad" data-id="${p._id}">+ Disponibilidad</button>
         <button class="enlace" data-accion="certificar" data-id="${p._id}">+ Certificación</button>
         <button class="enlace" data-accion="editar-prestador" data-id="${p._id}">Editar</button>
+        ${sesion.usuario?.id === p._id && !esCliente() ? '<button class="enlace" data-accion="ser-cliente" title="Usar tu cuenta también como cliente para contratar servicios">Ser cliente</button>' : ''}
       </div><button class="enlace peligro" data-accion="eliminar-prestador" data-id="${p._id}">Eliminar</button>` : ''}</div>
     </div></article>`; });
   return `<section class="pagina">
     <div class="encabezado"><div><h1>Prestadores</h1><p>Personas que ofrecen servicios, con sus zonas, tarifas y certificaciones.</p></div>
-      <button class="boton oscuro" data-accion="nuevo-prestador">Registrar prestador</button></div>
+      ${botonNuevoPrestador()}</div>
     ${filas.length ? `<div class="rejilla ancha">${filas.join('')}</div>` : '<div class="vacio">Aún no hay prestadores.</div>'}
   </section>`;
 }
@@ -550,7 +721,7 @@ function editarPrestador(id) {
   const p = id ? porId('prestadores', id) : {};
   const campos = camposPrestador(p);
   if (esAdmin()) campos.push({ nombre: 'estado', etiqueta: 'Estado', tipo: 'select', valor: p.estado, opciones: [['pendiente', 'Pendiente'], ['verificado', 'Verificado'], ['suspendido', 'Suspendido']] });
-  const titulo = id ? 'Editar prestador' : (sesion.usuario ? 'Aplicar como prestador' : 'Registrar prestador');
+  const titulo = id ? 'Editar prestador' : (sesion.usuario && !esAdmin() ? 'Aplicar como prestador' : 'Registrar prestador');
   abrirFormulario(titulo, campos, 'Guardar', async (d) => {
     try {
       const respuesta = await api('/prestadores' + (id ? '/' + id : ''), id ? 'PUT' : 'POST', {
@@ -591,36 +762,149 @@ function certificar(id) {
     ejecutar(() => api(`/prestadores/${id}/certificaciones`, 'POST', { ...d, fechaVencimiento: d.fechaVencimiento || undefined }), 'Certificación agregada'));
 }
 
+// ---------- Disponibilidad (franjas horarias) ----------
+const nombreModalidad = (m) => MODALIDADES.find(([v]) => v === m)?.[1] || m;
+
+function franjasPrestadorHTML(p, editable) {
+  const franjas = estado.disponibilidad.filter((f) => String(f.prestador) === p._id);
+  if (!franjas.length) return '';
+  const visibles = franjas.slice(0, 6);
+  return `<h4 class="subtitulo">Próximas franjas</h4>
+    <table class="lista-simple franjas">${visibles.map((f) => `<tr>
+      <td><b>${esc(dia(f.fecha))}</b> ${esc(f.horaInicio)}–${esc(f.horaFin)}
+        <div class="meta">${esc(f.snapshot?.nombreServicio || nombreDe('servicios', f.servicio))} · ${esc(nombreModalidad(f.modalidad))}${f.zona ? ' · ' + esc(f.zona) : ''}</div></td>
+      <td class="derecha">${['bloqueada', 'confirmada'].includes(f.estado) ? chipEstado(f.estado) : editable
+        ? `<button class="enlace peligro" data-accion="cancelar-franja" data-id="${f._id}">Quitar</button>` : ''}</td>
+    </tr>`).join('')}</table>
+    ${franjas.length > visibles.length ? `<p class="meta">y ${franjas.length - visibles.length} más…</p>` : ''}`;
+}
+
+function filaFranja(inicio = '', fin = '') {
+  return `<div class="fila-franja">
+    <input type="time" name="horaInicio" value="${esc(inicio)}" required aria-label="Desde">
+    <span>a</span>
+    <input type="time" name="horaFin" value="${esc(fin)}" required aria-label="Hasta">
+    <button type="button" class="enlace peligro" data-quitar-franja aria-label="Quitar franja">×</button>
+  </div>`;
+}
+
+function registrarDisponibilidad(id) {
+  const p = porId('prestadores', id);
+  const servicios = p.serviciosOfrecidos
+    .map((o) => estado.servicios.find((s) => s._id === String(o.servicioId)))
+    .filter(Boolean);
+  if (!servicios.length) return aviso('Primero agrega un servicio al prestador (+ Servicio)', true);
+
+  const opcionesModalidad = (servicioId) => {
+    const s = servicios.find((x) => x._id === servicioId) || servicios[0];
+    return MODALIDADES.filter(([v]) => s.modalidades.includes(v) && (!p.modalidades?.length || p.modalidades.includes(v)));
+  };
+  const zonas = p.zonas || [];
+  const campoZona = zonas.length
+    ? `<select name="zona">${zonas.map((z) => `<option value="${esc(z)}">${esc(z)}</option>`).join('')}</select>`
+    : '<input name="zona" placeholder="Ej: Chapinero">';
+
+  abrirModal(`
+    <h2>Disponibilidad de ${esc(p.nombre)}</h2>
+    <p class="meta">Registra las franjas en las que puedes atender un servicio en una fecha, modalidad y zona.</p>
+    <form class="formulario" id="formDisponibilidad">
+      <label class="campo ancho"><span>Servicio *</span><select name="servicio" required>
+        ${servicios.map((s) => `<option value="${s._id}">${esc(s.nombre)}</option>`).join('')}</select></label>
+      <label class="campo"><span>Fecha *</span><input type="date" name="fecha" min="${hoyISO()}" value="${hoyISO()}" required></label>
+      <label class="campo"><span>Modalidad *</span><select name="modalidad" required></select></label>
+      <label class="campo ancho" data-campo-zona><span>Zona *</span>${campoZona}</label>
+      <div class="campo ancho"><span>Franjas horarias *</span>
+        <div id="listaFranjas">${filaFranja('08:00', '12:00')}</div>
+        <button type="button" class="enlace" data-agregar-franja style="align-self:flex-start">+ Agregar otra franja</button>
+      </div>
+      <div class="acciones"><button type="button" class="boton" data-cerrar>Cancelar</button>
+        <button class="boton oscuro">Registrar</button></div>
+    </form>`);
+
+  const form = $('#formDisponibilidad');
+  const actualizarModalidades = () => {
+    const actual = form.elements.modalidad.value;
+    const opciones = opcionesModalidad(form.elements.servicio.value);
+    form.elements.modalidad.innerHTML = opciones.map(([v, t]) => `<option value="${v}" ${v === actual ? 'selected' : ''}>${t}</option>`).join('');
+    actualizarZona();
+  };
+  const actualizarZona = () => {
+    const remoto = form.elements.modalidad.value === 'remoto';
+    const caja = form.querySelector('[data-campo-zona]');
+    caja.hidden = remoto;
+    caja.querySelector('[name=zona]').required = !remoto;
+  };
+  form.elements.servicio.addEventListener('change', actualizarModalidades);
+  form.elements.modalidad.addEventListener('change', actualizarZona);
+  actualizarModalidades();
+
+  form.addEventListener('click', (ev) => {
+    if (ev.target.matches('[data-agregar-franja]')) {
+      $('#listaFranjas').insertAdjacentHTML('beforeend', filaFranja());
+    } else if (ev.target.matches('[data-quitar-franja]') && form.querySelectorAll('.fila-franja').length > 1) {
+      ev.target.closest('.fila-franja').remove();
+    }
+  });
+
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const franjas = [...form.querySelectorAll('.fila-franja')].map((fila) => ({
+      horaInicio: fila.querySelector('[name=horaInicio]').value,
+      horaFin: fila.querySelector('[name=horaFin]').value,
+    }));
+    const modalidad = form.elements.modalidad.value;
+    const cuerpo = {
+      prestador: id,
+      servicio: form.elements.servicio.value,
+      fecha: form.elements.fecha.value,
+      modalidad,
+      zona: modalidad === 'remoto' ? undefined : form.elements.zona.value.trim(),
+      franjas,
+    };
+    const ok = await ejecutar(() => api('/disponibilidad', 'POST', cuerpo),
+      franjas.length === 1 ? 'Franja registrada' : `${franjas.length} franjas registradas`);
+    if (ok) $('#modal').close();
+  });
+}
+
+function cancelarFranja(id) {
+  if (!confirm('¿Quitar esta franja de disponibilidad?')) return;
+  ejecutar(() => api('/disponibilidad/' + id, 'DELETE'), 'Franja eliminada');
+}
+
 // ---------- Vista: Ordenes ----------
 function puedeCambiarEstadoUI(o, estado) {
   const u = sesion.usuario;
   if (!u) return false;
   if (esAdmin()) return true;
   const permisos = [];
-  if (esPrestador()) {
+  const esMia = String(o.cliente || o.clienteId) === u.id;
+  if (esPrestador() && !esMia) {
     permisos.push((o.estado === 'solicitada' && estado === 'cotizada') ||
       (String(o.prestador || o.prestadorId || '') === u.id && ['agendada', 'en_ejecucion', 'finalizada'].includes(estado)));
   }
-  if (esCliente()) {
-    permisos.push(String(o.cliente || o.clienteId) === u.id &&
-      ['agendada', 'asignada', 'aceptada', 'pagada', 'calificada', 'cancelada', 'en_reclamo'].includes(estado));
+  if (esCliente() && esMia) {
+    permisos.push(['agendada', 'asignada', 'aceptada', 'pagada', 'calificada', 'cancelada', 'en_reclamo'].includes(estado));
   }
   return permisos.some(Boolean);
 }
 
 function vistaOrdenes() {
-  const clienteId = esCliente() ? sesion.usuario.id : $('#clienteActual').value;
+  const clienteId = sesion.usuario?.id;
   const soloMias = localStorage.getItem('soloMias') === '1';
   const ordenes = estado.ordenes.filter((o) => !soloMias || String(o.cliente || o.clienteId) === clienteId);
   const filas = ordenes.map((o) => {
     const datos = [o.zona, o.direccion, o.fechaProgramada && fecha(o.fechaProgramada), o.precioAcordado != null && dinero(o.precioAcordado)].filter(Boolean);
-    const permitidas = TRANSICIONES[o.estado].filter((e) => puedeCambiarEstadoUI(o, e));
+    const permitidas = TRANSICIONES[o.estado]
+      .filter((e) => puedeCambiarEstadoUI(o, e))
+      // "asignada" y "aceptada" son la misma acción para el usuario: se muestra una sola.
+      .filter((e, _, todas) => !(e === 'asignada' && todas.includes('aceptada')));
     return `
     <div class="panel">
       <div class="panel-cabecera">
         <div>
-          <h2>${esc(nombreDe('servicios', o.servicioId))}</h2>
-          <div class="meta">${esc(nombreDe('usuarios', o.cliente || o.clienteId))} → ${(o.prestador || o.prestadorId) ? esc(nombreDe('prestadores', o.prestador || o.prestadorId)) : 'sin prestador asignado'}</div>
+          <h2>${esc(nombreDe('servicios', o.servicio || o.servicioId, o.snapshot?.nombreServicio))}</h2>
+          <div class="meta">${esc(nombreDe('usuarios', o.cliente || o.clienteId, o.snapshot?.nombreCliente))} → ${(o.prestador || o.prestadorId) ? esc(nombreDe('prestadores', o.prestador || o.prestadorId, o.snapshot?.nombrePrestador)) : 'sin prestador asignado'}</div>
         </div>
         ${chipEstado(o.estado)}
       </div>
@@ -640,7 +924,7 @@ function vistaOrdenes() {
   });
   return `<section class="pagina">
     <div class="encabezado"><div><h1>Órdenes</h1><p>Cada cambio de estado queda en el historial con fecha y actor.</p></div>
-      <button class="chip ${soloMias ? 'activo' : ''}" data-accion="solo-mias">Solo las del cliente actual</button></div>
+      <button class="chip ${soloMias ? 'activo' : ''}" data-accion="solo-mias">Solo las mías</button></div>
     ${filas.length ? filas.join('') : '<div class="vacio">No hay órdenes. Crea una desde <a href="#explorar"><u>Explorar</u></a>: abre un servicio y pulsa Solicitar.</div>'}
   </section>`;
 }
@@ -654,12 +938,20 @@ function cambiarEstado(id, nuevo) {
     const opciones = (candidatos.length ? candidatos : estado.prestadores).map((p) => [p._id, p.nombre]);
     campos.push({ nombre: 'prestador', etiqueta: 'Prestador asignado', tipo: 'select', requerido: true, opciones });
   }
+  if (nuevo === 'calificada') {
+    campos.push({ nombre: 'puntaje', etiqueta: 'Puntaje', tipo: 'select', requerido: true, valor: '5',
+      opciones: [['5', '5 · Excelente'], ['4', '4 · Bueno'], ['3', '3 · Regular'], ['2', '2 · Malo'], ['1', '1 · Muy malo']] });
+    campos.push({ nombre: 'comentario', etiqueta: 'Comentario', ancho: true });
+  }
+  if (nuevo === 'cancelada') campos.push({ nombre: 'razon', etiqueta: 'Motivo de la cancelación', requerido: true, ancho: true });
   if (nuevo === 'agendada') campos.push({ nombre: 'fechaProgramada', etiqueta: 'Fecha acordada', tipo: 'datetime-local', valor: o.fechaProgramada ? o.fechaProgramada.slice(0, 16) : '' });
   campos.push({ nombre: 'nota', etiqueta: 'Nota (opcional)', ancho: true });
 
   abrirFormulario(ACCION[nuevo], campos, 'Confirmar', ({ nota, ...resto }) => {
     const cuerpo = { estado: nuevo, nota: nota || undefined, ...resto };
     if (!cuerpo.fechaProgramada) delete cuerpo.fechaProgramada;
+    if (cuerpo.puntaje) cuerpo.puntaje = Number(cuerpo.puntaje);
+    if (!cuerpo.comentario) delete cuerpo.comentario;
     return ejecutar(() => api(`/ordenes/${id}/estado`, 'PATCH', cuerpo), 'Estado actualizado');
   });
 }
@@ -691,13 +983,13 @@ function vistaGestion() {
 }
 
 const RECURSOS = {
-  usuario: { ruta: '/usuarios', coleccion: 'usuarios', campos: camposUsuario, nombre: 'Cliente' },
-  categoria: { ruta: '/categorias', coleccion: 'categorias', campos: camposCategoria, nombre: 'Categoría' },
+  usuario: { ruta: '/usuarios', coleccion: 'usuarios', campos: camposUsuario, nombre: 'Cliente', guardado: 'Cliente guardado' },
+  categoria: { ruta: '/categorias', coleccion: 'categorias', campos: camposCategoria, nombre: 'Categoría', guardado: 'Categoría guardada' },
 };
 function editarRecurso(tipo, id) {
   const r = RECURSOS[tipo];
   abrirFormulario((id ? 'Editar ' : 'Nuevo: ') + r.nombre.toLowerCase(), r.campos(id ? porId(r.coleccion, id) : {}), 'Guardar', (d) =>
-    ejecutar(() => api(r.ruta + (id ? '/' + id : ''), id ? 'PUT' : 'POST', d), r.nombre + ' guardado'));
+    ejecutar(() => api(r.ruta + (id ? '/' + id : ''), id ? 'PUT' : 'POST', d), r.guardado));
 }
 function eliminar(ruta, id, nombre) {
   if (!confirm(`¿Eliminar “${nombre}”?`)) return;
@@ -744,10 +1036,6 @@ document.addEventListener('change', (ev) => {
     filtros.modalidad = ev.target.value;
     buscar().catch((e) => aviso(e.message, true));
   }
-  if (ev.target.id === 'clienteActual') {
-    localStorage.setItem('clienteActual', ev.target.value);
-    pintar();
-  }
 });
 
 document.addEventListener('click', (ev) => {
@@ -763,6 +1051,7 @@ document.addEventListener('click', (ev) => {
     'filtro-categoria': () => { filtros.categoriaId = filtros.categoriaId === valor ? '' : valor; buscar(); },
     'ver-servicio': () => verServicio(id),
     solicitar: () => solicitarServicio(id),
+    'ser-cliente': () => usarComoCliente(id),
     sesion: () => (sesion.usuario ? cerrarSesion() : abrirSesion()),
     'abrir-sesion': () => abrirSesion(),
     'modo-login': () => abrirSesion('login'),
@@ -775,6 +1064,10 @@ document.addEventListener('click', (ev) => {
     'eliminar-prestador': () => eliminar('/prestadores', id, nombreDe('prestadores', id)),
     ofrecer: () => ofrecerServicio(id),
     certificar: () => certificar(id),
+    disponibilidad: () => registrarDisponibilidad(id),
+    'horarios-libres': () => horariosLibres(id),
+    'solicitar-franja': () => solicitarFranja(id),
+    'cancelar-franja': () => cancelarFranja(id),
     'cambiar-estado': () => cambiarEstado(id, valor),
     'solo-mias': () => { localStorage.setItem('soloMias', localStorage.getItem('soloMias') === '1' ? '0' : '1'); pintar(); },
     'nuevo-usuario': () => editarRecurso('usuario'),

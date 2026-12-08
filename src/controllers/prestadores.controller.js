@@ -193,7 +193,17 @@ async function crear(req, res) {
       if (datos.ciudad !== undefined) cuenta.ciudad = datos.ciudad;
     }
 
-    await cuenta.save();
+    // Guardado condicional: si otra petición (p. ej. un doble clic) ya le creó el perfil,
+    // no coincide el filtro y respondemos 409 en lugar de un error interno.
+    cuenta.$where = { perfilPrestador: null };
+    try {
+      await cuenta.save();
+    } catch (error) {
+      if (error.name === 'DocumentNotFoundError' || error.name === 'VersionError') {
+        throw new ErrorHttp(409, 'Esta cuenta ya tiene un perfil de prestador');
+      }
+      throw error;
+    }
 
     const tipo = 'prestador';
     return res.status(201).json({

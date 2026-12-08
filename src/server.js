@@ -7,6 +7,7 @@ const PORT = process.env.PORT || 3000;
 async function iniciar() {
   try {
     await conectarDB();
+    require('./services/expiracion').iniciar();
     app.listen(PORT, () => {
       console.log(`[API] Handle Service escuchando en http://localhost:${PORT}`);
     });

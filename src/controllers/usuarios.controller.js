@@ -35,12 +35,16 @@ async function listar(req, res) {
   else if (req.query.rol) filtro.roles = normalizarRoles([], req.query.rol);
   if (req.query.estado) filtro.estado = String(req.query.estado);
   else if (req.query.activa !== undefined) filtro.activa = req.query.activa === 'true';
+  if (!tieneRol(req, 'admin')) filtro._id = req.auth.id;
 
   const usuarios = await Usuario.find(filtro).sort({ nombre: 1 });
   res.json(usuarios);
 }
 
 async function obtener(req, res) {
+  if (!esPropioOAdmin(req, req.params.id)) {
+    throw new ErrorHttp(403, 'Solo puedes ver tu propio perfil');
+  }
   const usuario = await Usuario.findById(req.params.id);
   if (!usuario) throw new ErrorHttp(404, 'Usuario no encontrado');
   res.json(usuario);

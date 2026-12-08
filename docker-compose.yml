@@ -7,6 +7,8 @@ services:
       - mongo_data:/data/db
   redis:
     image: redis:7
+    # Publica el evento "expired" para liberar franjas cuando vence su bloqueo.
+    command: ["redis-server", "--notify-keyspace-events", "Ex"]
     ports:
       - "6379:6379"
 volumes:

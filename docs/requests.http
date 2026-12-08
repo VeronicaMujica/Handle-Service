@@ -23,6 +23,10 @@ Content-Type: application/json
 GET {{base}}/auth/yo
 Authorization: Bearer {{token}}
 
+### Un prestador usa su cuenta tambien como cliente (token de un prestador)
+POST {{base}}/auth/ser-cliente
+Authorization: Bearer {{token}}
+
 ### ---------- CATEGORIAS ----------
 ### Listar (filtro por estado: activo|inactivo)
 GET {{base}}/categorias?estado=activo
@@ -204,4 +208,54 @@ Authorization: Bearer {{token}}
 
 ### Con filtros
 GET {{base}}/reportes/ranking-prestadores?zona=Chapinero&minCalificacion=4
+Authorization: Bearer {{token}}
+
+### ---------- DISPONIBILIDAD ----------
+### Registrar franjas de un prestador (token del prestador o de admin; "prestador" es opcional para el propio)
+POST {{base}}/disponibilidad
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "servicio": "{{servicioId}}",
+  "fecha": "2026-12-10",
+  "modalidad": "domicilio",
+  "zona": "Chapinero",
+  "franjas": [
+    { "horaInicio": "08:00", "horaFin": "12:00" },
+    { "horaInicio": "14:00", "horaFin": "17:30" }
+  ]
+}
+
+### Consultar disponibilidad por servicio, fecha, modalidad y zona
+GET {{base}}/disponibilidad?servicio={{servicioId}}&fecha=2026-12-10&modalidad=domicilio&zona=Chapinero
+
+### Quitar una franja (queda como "cancelada")
+DELETE {{base}}/disponibilidad/{{franjaId}}
+Authorization: Bearer {{token}}
+
+### Franjas libres por servicio, zona y rango de fechas (público)
+GET {{base}}/disponibilidad/libres?servicio={{servicioId}}&zona=Chapinero&desde=2026-12-10&hasta=2026-12-16
+
+### Solo presenciales (excluye las remotas)
+GET {{base}}/disponibilidad/libres?servicio={{servicioId}}&zona=Chapinero&modalidad=domicilio&desde=2026-12-10&hasta=2026-12-16
+
+### ---------- BLOQUEO TEMPORAL (Redis, 10 minutos) ----------
+### Bloquear una franja mientras el cliente confirma (token de cliente)
+POST {{base}}/disponibilidad/{{franjaId}}/bloqueo
+Authorization: Bearer {{token}}
+
+### Ver estado del bloqueo (segundos restantes)
+GET {{base}}/disponibilidad/{{franjaId}}/bloqueo
+Authorization: Bearer {{token}}
+
+### Confirmar y agendar: crea la orden "agendada" con la franja bloqueada (la franja queda "confirmada")
+POST {{base}}/ordenes
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{ "servicio": "{{servicioId}}", "franja": "{{franjaId}}", "descripcion": "Cambiar 6 bombillas", "direccion": "Calle 45 # 12-30" }
+
+### Soltar el bloqueo sin confirmar
+DELETE {{base}}/disponibilidad/{{franjaId}}/bloqueo
 Authorization: Bearer {{token}}

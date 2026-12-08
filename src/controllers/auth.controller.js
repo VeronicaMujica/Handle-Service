@@ -108,8 +108,29 @@ async function login(req, res) {
   });
 }
 
+// Un prestador suma el rol de cliente a su propia cuenta para poder contratar servicios
+// (lo inverso de "Aplicar como prestador"). Conserva su perfil y su rol de prestador.
+async function serCliente(req, res) {
+  const cuenta = await Usuario.findById(req.auth.id);
+  if (!cuenta) throw new ErrorHttp(401, 'La cuenta del token no es valida');
+  if (cuenta.roles.includes('cliente')) {
+    throw new ErrorHttp(409, 'Tu cuenta ya puede contratar servicios');
+  }
+  cuenta.roles = [...cuenta.roles, 'cliente'];
+  await cuenta.save();
+
+  const tipo = req.auth.tipo || tipoDeSesion(cuenta.roles);
+  res.json({
+    token: emitirToken(cuenta, tipo),
+    rol: cuenta.rol,
+    roles: [...cuenta.roles],
+    tipo,
+    usuario: residente(cuenta, tipo),
+  });
+}
+
 async function yo(req, res) {
   res.json(req.auth);
 }
 
-module.exports = { registrar, login, yo, tipoDeSesion, rolPrincipal };
+module.exports = { registrar, login, yo, serCliente, tipoDeSesion, rolPrincipal };

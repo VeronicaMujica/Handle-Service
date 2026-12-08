@@ -1,5 +1,10 @@
 const Servicio = require('../models/Servicio');
 const Categoria = require('../models/Categoria');
+const Orden = require('../models/Orden');
+const Disponibilidad = require('../models/Disponibilidad');
+
+// Órdenes que todavía están en curso: mientras exista alguna, el servicio no se puede borrar.
+const ESTADOS_ACTIVOS = ['solicitada', 'cotizada', 'asignada', 'aceptada', 'agendada', 'en_ejecucion', 'finalizada', 'en_reclamo'];
 const { ErrorHttp } = require('../middlewares/errores');
 
 async function resolverCategoria(datos) {
@@ -76,8 +81,26 @@ async function actualizar(req, res) {
 
 async function eliminar(req, res) {
   await verificarPropietario(req, req.params.id);
-  const servicio = await Servicio.findByIdAndDelete(req.params.id);
+  const id = req.params.id;
+  const activas = await Orden.countDocuments({
+    $or: [{ servicio: id }, { servicioId: id }],
+    estado: { $in: ESTADOS_ACTIVOS },
+  });
+  if (activas > 0) {
+    throw new ErrorHttp(
+      409,
+      activas === 1
+        ? 'Este servicio tiene 1 orden en curso; termínala o cancélala antes de eliminarlo'
+        : `Este servicio tiene ${activas} órdenes en curso; termínalas o cancélalas antes de eliminarlo`
+    );
+  }
+  if (await Disponibilidad.exists({ servicio: id, estado: 'bloqueada' })) {
+    throw new ErrorHttp(409, 'Un cliente está apartando un horario de este servicio; inténtalo en unos minutos');
+  }
+  const servicio = await Servicio.findByIdAndDelete(id);
   if (!servicio) throw new ErrorHttp(404, 'Servicio no encontrado');
+  // Sus horarios libres dejan de ofrecerse.
+  await Disponibilidad.updateMany({ servicio: id, estado: 'disponible' }, { $set: { estado: 'cancelada' } });
   res.status(204).end();
 }
 
