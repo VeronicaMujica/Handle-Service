@@ -19,11 +19,15 @@ function puedeCrearOrden(req) {
   return esAdmin(req) || tieneRol(req, 'cliente');
 }
 
+// Una misma persona puede ser cliente y prestador: los permisos de ambos roles se suman.
+function esClienteDe(req, orden) {
+  return tieneRol(req, 'cliente') && idDe(orden.cliente || orden.clienteId) === req.auth.id;
+}
+
 async function esVisible(req, orden) {
   if (esAdmin(req)) return true;
-  if (tieneRol(req, 'cliente') && !tieneRol(req, 'prestador')) {
-    return idDe(orden.cliente || orden.clienteId) === req.auth.id;
-  }
+  if (esClienteDe(req, orden)) return true;
+  if (!tieneRol(req, 'prestador')) return false;
   if (orden.estado === 'solicitada') return true;
   const cotizo = orden.historialEstados.some(
     (h) => h.actor?.tipo === 'prestador' && idDe(h.actor.id) === req.auth.id
@@ -34,14 +38,17 @@ async function esVisible(req, orden) {
 function puedeCambiar(req, orden, estado) {
   if (esAdmin(req)) return true;
   const actual = orden.estado;
-  if (tieneRol(req, 'prestador')) {
+  // Como prestador (nunca sobre una orden propia como cliente: no puede cotizarse a sí mismo).
+  if (tieneRol(req, 'prestador') && !esClienteDe(req, orden)) {
     if (actual === 'solicitada' && estado === 'cotizada') return true;
-    return (
+    if (
       idDe(orden.prestador || orden.prestadorId) === req.auth.id &&
       ['agendada', 'en_ejecucion', 'finalizada'].includes(estado)
-    );
+    ) {
+      return true;
+    }
   }
-  if (tieneRol(req, 'cliente') && idDe(orden.cliente || orden.clienteId) === req.auth.id) {
+  if (esClienteDe(req, orden)) {
     return [
       'agendada',
       'asignada',
@@ -194,19 +201,22 @@ async function listar(req, res) {
     if (cliente || clienteId) filtro.cliente = cliente || clienteId;
     if (prestador || prestadorId) filtro.prestador = prestador || prestadorId;
     if (estado) filtro.estado = estado;
-  } else if (tieneRol(req, 'cliente') && !tieneRol(req, 'prestador')) {
-    filtro.cliente = req.auth.id;
-    if (req.query.estado) filtro.estado = req.query.estado;
   } else {
-    filtro.$or = [
-      { prestador: req.auth.id },
-      { prestadorId: req.auth.id },
-      { estado: 'solicitada' },
-      {
-        'historialEstados.actor.tipo': 'prestador',
-        'historialEstados.actor.id': req.auth.id,
-      },
-    ];
+    const condiciones = [];
+    if (tieneRol(req, 'cliente')) condiciones.push({ cliente: req.auth.id });
+    if (tieneRol(req, 'prestador')) {
+      condiciones.push(
+        { prestador: req.auth.id },
+        { prestadorId: req.auth.id },
+        { estado: 'solicitada' },
+        {
+          'historialEstados.actor.tipo': 'prestador',
+          'historialEstados.actor.id': req.auth.id,
+        }
+      );
+    }
+    if (condiciones.length === 0) return res.json([]);
+    filtro.$or = condiciones;
     if (req.query.estado) filtro.estado = req.query.estado;
   }
 
@@ -300,7 +310,7 @@ async function cambiarEstado(req, res) {
 
   if (estado === 'cancelada') {
     orden.cancelacion = {
-      quien: esAdmin(req) ? 'sistema' : req.auth.tipo === 'prestador' ? 'prestador' : 'cliente',
+      quien: esAdmin(req) ? 'sistema' : esClienteDe(req, orden) ? 'cliente' : 'prestador',
       fecha: new Date(),
       razon,
       penalizacion: penalizacion ?? calcularPenalizacion(orden),
@@ -308,9 +318,15 @@ async function cambiarEstado(req, res) {
   }
   // Al cancelar, la franja confirmada vuelve a ofrecerse.
   if (estado === 'cancelada' && orden.franja) await ciclo.devolver(orden.franja);
-  if (estado === 'calificada') await registrarCalificacion(orden, puntaje, comentario);
+  if (estado === 'calificada') {
+    const valor = Number(puntaje);
+    if (!Number.isInteger(valor) || valor < 1 || valor > 5) {
+      throw new ErrorHttp(400, 'Para calificar indica un puntaje entero de 1 a 5');
+    }
+    await registrarCalificacion(orden, valor, comentario);
+  }
 
-  const tipoActor = req.auth.tipo === 'usuario' ? 'cliente' : req.auth.tipo;
+  const tipoActor = esClienteDe(req, orden) ? 'cliente' : tieneRol(req, 'prestador') ? 'prestador' : 'cliente';
   const actor = esAdmin(req) ? { tipo: 'sistema' } : { tipo: tipoActor, id: req.auth.id };
   orden.estado = estado;
   orden.historialEstados.push({ estado, actor, nota });

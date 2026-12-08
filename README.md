@@ -72,6 +72,13 @@ seguir solicitando servicios. Un usuario normal no puede indicar el correo de ot
 solo puede aplicar una vez. Sin token sigue el alta pública de siempre; un administrador sí puede
 crear prestadores con cuentas separadas enviando otro `email`.
 
+Lo inverso también es posible: un prestador puede usar su cuenta **también como cliente** para
+contratar servicios, con el botón **Usar también como cliente** (en el detalle de un servicio o en
+su tarjeta de prestador, como **Ser cliente**) o con `POST /api/auth/ser-cliente` y su token. Se añade `cliente` a sus
+`roles` sin quitarle el perfil de prestador; la respuesta trae `token` y `usuario` actualizados.
+Si la cuenta ya es de cliente responde 409. Con los dos roles, el usuario gestiona sus propias
+órdenes como cliente y no puede cotizarse a sí mismo.
+
 ## Colecciones
 
 Los campos nuevos son canónicos; los alias anteriores siguen aceptándose en entradas y salidas para
@@ -126,12 +133,12 @@ handle-service/
 
 | Recurso | Rutas |
 |---|---|
-| Autenticación | `POST /api/auth/registro` · `POST /api/auth/login` · `GET /api/auth/yo` |
+| Autenticación | `POST /api/auth/registro` · `POST /api/auth/login` · `GET /api/auth/yo` · `POST /api/auth/ser-cliente` (prestador que también quiere contratar) |
 | Salud | `GET /api/health` |
 | Categorias | `GET, POST /api/categorias` · `GET, PUT, DELETE /api/categorias/:id` · filtros `estado`, `activa` |
-| Servicios | `GET, POST /api/servicios` · `GET, PUT, DELETE /api/servicios/:id` · filtros `q`, `categoria`, `categoriaId`, `inusual`, `modalidad`, `estado` |
+| Servicios | `GET, POST /api/servicios` · `GET, PUT, DELETE /api/servicios/:id` · filtros `q`, `categoria`, `categoriaId`, `inusual`, `modalidad`, `estado`. No se puede eliminar un servicio con órdenes en curso (409); al eliminarlo, sus horarios libres se cancelan |
 | Prestadores (vista) | `GET, POST /api/prestadores` (el `POST` acepta token para aplicar desde la cuenta actual) · `GET, PUT, DELETE /api/prestadores/:id` · `POST /api/prestadores/:id/certificaciones` · filtros `servicio`, `servicioId`, `zona`, `estado` |
-| Usuarios | `GET, POST /api/usuarios` · `GET, PUT, DELETE /api/usuarios/:id` · filtros `roles`, `ciudad`, `zona`, `estado` |
+| Usuarios | `GET, POST /api/usuarios` · `GET, PUT, DELETE /api/usuarios/:id` · filtros `roles`, `ciudad`, `zona`, `estado`. Requieren sesión: el administrador ve a todos; los demás, solo su propia cuenta |
 | Ordenes | `GET, POST /api/ordenes` · `GET /api/ordenes/:id` · `PATCH /api/ordenes/:id/estado` · acepta `cliente`/`servicio`/`prestador` y `snapshot`, `cancelacion`, `calificacion` |
 | Disponibilidad | `GET, POST /api/disponibilidad` · `GET /api/disponibilidad/libres` (franjas libres) · `GET, POST, DELETE /api/disponibilidad/:id/bloqueo` (bloqueo de 10 min) · `GET, DELETE /api/disponibilidad/:id` · filtros `prestador`, `servicio`, `fecha`, `desde`, `hasta`, `modalidad`, `zona`, `estado` |
 | Imagenes | `POST /api/imagenes` |

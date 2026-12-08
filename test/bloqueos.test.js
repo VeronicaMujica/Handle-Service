@@ -130,7 +130,7 @@ test('el bloqueo expira solo a los 10 minutos y la franja vuelve a estar libre',
   assert.equal(orden.status, 409);
 });
 
-test('confirmar la orden reserva la franja y libera el bloqueo', async () => {
+test('confirmar la orden confirma la franja y libera el bloqueo', async () => {
   const sinBloqueo = await request(app)
     .post('/api/ordenes')
     .set(bearer(tokenAna))

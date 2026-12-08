@@ -23,6 +23,10 @@ Content-Type: application/json
 GET {{base}}/auth/yo
 Authorization: Bearer {{token}}
 
+### Un prestador usa su cuenta tambien como cliente (token de un prestador)
+POST {{base}}/auth/ser-cliente
+Authorization: Bearer {{token}}
+
 ### ---------- CATEGORIAS ----------
 ### Listar (filtro por estado: activo|inactivo)
 GET {{base}}/categorias?estado=activo
