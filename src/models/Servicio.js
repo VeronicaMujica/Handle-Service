@@ -20,6 +20,12 @@ function sincronizar(documento) {
 
 async function resolverCategoriaDe(destino) {
   if (!destino) return;
+  // Acepta categoria como objeto { _id, nombre } (formato de colecciones) y lo aplan a campos planos.
+  if (destino.categoria && typeof destino.categoria === 'object' && !(destino.categoria instanceof String)) {
+    const cat = destino.categoria;
+    if (cat._id && !destino.categoriaId) destino.categoriaId = cat._id;
+    if (cat.nombre) destino.categoria = cat.nombre;
+  }
   if (destino.categoriaId && !destino.categoria) {
     const categoria = await Categoria.findById(destino.categoriaId);
     if (categoria) destino.categoria = categoria.nombre;
@@ -45,6 +51,11 @@ const servicioSchema = new Schema(
     },
     inusual: { type: Boolean, default: false },
     estado: { type: String, enum: ['activo', 'retirado'], default: 'activo' },
+    // Nuevo en el formato de colecciones: requisitos mínimos para prestar el servicio.
+    requisitos: {
+      certificacionMinima: { type: Schema.Types.Mixed, default: null },
+      nivelVerificacion: { type: Number, min: 1, default: 1 },
+    },
 
     // Campos heredados, conservados para que la interfaz y los clientes actuales sigan funcionando.
     imagen: { type: String, trim: true },

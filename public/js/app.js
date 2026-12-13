@@ -156,7 +156,7 @@ const TRANSICIONES = {
 const COLOR_ESTADO = {
   solicitada: 'ambar', cotizada: 'ambar', asignada: 'azul', aceptada: 'azul', agendada: 'azul', en_ejecucion: 'azul',
   finalizada: 'verde', pagada: 'verde', calificada: 'verde', cancelada: 'rojo', en_reclamo: 'rojo',
-  verificado: 'verde', pendiente: 'ambar', suspendido: 'rojo', bloqueada: 'ambar', confirmada: 'verde',
+  verificado: 'verde', activo: 'verde', pendiente: 'ambar', suspendido: 'rojo', bloqueada: 'ambar', confirmada: 'verde',
 };
 const textoEstado = (e) => String(e).replace('_', ' ');
 const ACCION = {
@@ -194,6 +194,7 @@ async function cargarTodo() {
     api('/disponibilidad?desde=' + hoyISO()).catch(() => []),
   ]);
   Object.assign(estado, { categorias, servicios, prestadores, usuarios, ordenes, disponibilidad });
+  reportes.datos = {}; // los reportes se recalculan con los datos recién cargados
   await buscar(false);
   pintar();
 }
@@ -956,6 +957,297 @@ function cambiarEstado(id, nuevo) {
   });
 }
 
+// ---------- Reportes de negocio (solo admin) ----------
+const REPORTES = [
+  ['cobertura', 'Cobertura', 'Prestadores activos y cupos libres por servicio y zona, frente a la demanda sin oferta.'],
+  ['ingresos', 'Ingresos y comisiones', 'Facturación, comisión, reembolsos y neto por mes, categoría, modalidad y zona.'],
+  ['masContratados', 'Más contratados', 'Servicios con más órdenes finalizadas dentro de un rango de fechas.'],
+  ['tarifas', 'Prestadores y tarifas', 'Servicios ofrecidos, tarifas, calificación y zonas de cada prestador.'],
+  ['porZona', 'Disponibilidad por zona', 'Franjas libres futuras de un servicio, agrupadas por zona (las remotas aparte).'],
+  ['caracterizacion', 'Caracterización', 'Usuarios por idioma, habilidad y ciudad, con los servicios que podrían ofrecer.'],
+];
+
+const primerDiaMesISO = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
+};
+
+function filtrosInicialesReportes() {
+  return {
+    cobertura: { dias: '7' },
+    ingresos: { desde: '', hasta: '', categoria: '', modalidad: '', zona: '' },
+    masContratados: { desde: primerDiaMesISO(), hasta: hoyISO(), categoria: '', modalidad: '', zona: '' },
+    tarifas: { estado: '', zona: '' },
+    porZona: { servicio: estado.servicios[0]?._id || '' },
+    caracterizacion: { idioma: '', habilidad: '', ciudad: '' },
+  };
+}
+
+const reportes = {
+  activo: 'cobertura',
+  datos: {},
+  filtros: filtrosInicialesReportes(),
+};
+
+const metaReporte = (nombre) => REPORTES.find(([id]) => id === nombre) || REPORTES[0];
+
+function zonasConocidas() {
+  const zonas = estado.prestadores.flatMap((p) => p.zonas || p.zonasCobertura || []);
+  return [...new Set(zonas)].sort((a, b) => a.localeCompare(b, 'es'));
+}
+
+const opcionesCategorias = () => [['', 'Todas'], ...estado.categorias.map((c) => [c.nombre, c.nombre])];
+
+function camposReporte(nombre) {
+  const f = reportes.filtros[nombre] || {};
+  const fechas = [
+    { nombre: 'desde', etiqueta: 'Desde', tipo: 'date', valor: f.desde },
+    { nombre: 'hasta', etiqueta: 'Hasta', tipo: 'date', valor: f.hasta },
+  ];
+  const filtrosCatalogo = [
+    { nombre: 'categoria', etiqueta: 'Categoría', tipo: 'select', valor: f.categoria, opciones: opcionesCategorias() },
+    { nombre: 'modalidad', etiqueta: 'Modalidad', tipo: 'select', valor: f.modalidad, opciones: [['', 'Todas'], ...MODALIDADES] },
+    { nombre: 'zona', etiqueta: 'Zona', valor: f.zona, sugerencias: zonasConocidas(), ayuda: 'Todas' },
+  ];
+  if (nombre === 'cobertura') {
+    return [{ nombre: 'dias', etiqueta: 'Periodo', tipo: 'select', valor: f.dias, opciones: [['7', 'Próximos 7 días'], ['15', 'Próximos 15 días'], ['30', 'Próximos 30 días']] }];
+  }
+  if (nombre === 'ingresos' || nombre === 'masContratados') return [...fechas, ...filtrosCatalogo];
+  if (nombre === 'tarifas') {
+    return [
+      { nombre: 'estado', etiqueta: 'Estado del prestador', tipo: 'select', valor: f.estado, opciones: [['', 'Todos'], ['activo', 'Activo'], ['verificado', 'Verificado'], ['pendiente', 'Pendiente'], ['suspendido', 'Suspendido']] },
+      { nombre: 'zona', etiqueta: 'Zona', valor: f.zona, sugerencias: zonasConocidas(), ayuda: 'Todas' },
+    ];
+  }
+  if (nombre === 'porZona') {
+    return [{ nombre: 'servicio', etiqueta: 'Servicio', tipo: 'select', valor: f.servicio, opciones: estado.servicios.map((s) => [s._id, s.nombre]) }];
+  }
+  if (nombre === 'caracterizacion') {
+    return [
+      { nombre: 'idioma', etiqueta: 'Idioma', valor: f.idioma, ayuda: 'Ej: portugués' },
+      { nombre: 'habilidad', etiqueta: 'Habilidad', valor: f.habilidad, ayuda: 'Ej: cocina' },
+      { nombre: 'ciudad', etiqueta: 'Ciudad', valor: f.ciudad, ayuda: 'Ej: Cali' },
+    ];
+  }
+  return [];
+}
+
+function consultaReporte(nombre) {
+  const f = reportes.filtros[nombre] || {};
+  if (nombre === 'porZona') {
+    return f.servicio ? '/reportes/disponibilidad/' + encodeURIComponent(f.servicio) : '';
+  }
+  const p = new URLSearchParams();
+  if (nombre === 'cobertura') p.set('dias', f.dias || '7');
+  else if (nombre === 'tarifas') {
+    if (f.estado) p.set('estado', f.estado);
+    if (f.zona) p.set('zona', f.zona);
+  } else if (nombre === 'caracterizacion') {
+    for (const campo of ['idioma', 'habilidad', 'ciudad']) if (f[campo]) p.set(campo, f[campo]);
+  } else {
+    for (const campo of ['desde', 'hasta', 'categoria', 'modalidad', 'zona']) if (f[campo]) p.set(campo, f[campo]);
+  }
+  const rutas = {
+    ingresos: '/reportes/ingresos',
+    masContratados: '/reportes/servicios-mas-contratados',
+    tarifas: '/reportes/prestadores-tarifas',
+    caracterizacion: '/reportes/caracterizacion',
+  };
+  const ruta = nombre === 'cobertura' ? '/reportes/cobertura' : rutas[nombre];
+  const cadena = p.toString();
+  return ruta + (cadena ? '?' + cadena : '');
+}
+
+const sinDatos = (mensaje = 'Sin datos para estos filtros.') => `<p class="meta">${esc(mensaje)}</p>`;
+
+function tablaReporte(columnas, filas, { derecha = [], totales } = {}) {
+  if (!filas.length) return sinDatos();
+  const fila = (celdas, clase = '') => `<tr${clase ? ` class="${clase}"` : ''}>${celdas
+    .map((celda, i) => `<td${derecha.includes(i) ? ' class="num"' : ''}>${celda}</td>`)
+    .join('')}</tr>`;
+  return `<div class="tabla-scroll"><table>
+    <tr>${columnas.map((c, i) => `<th${derecha.includes(i) ? ' class="num"' : ''}>${esc(c)}</th>`).join('')}</tr>
+    ${filas.map((f) => fila(f)).join('')}
+    ${totales ? fila(totales, 'totales') : ''}
+  </table></div>`;
+}
+
+const mesLegible = (mes) => {
+  if (!/^\d{4}-\d{2}$/.test(mes || '')) return mes || '—';
+  const [anio, numero] = mes.split('-').map(Number);
+  return new Date(Date.UTC(anio, numero - 1, 1))
+    .toLocaleDateString('es-CO', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+};
+
+function cuerpoReporte(nombre, datos) {
+  if (nombre === 'cobertura') {
+    const oferta = datos.oferta || [];
+    const demanda = datos.demandaSinOferta || [];
+    return `<p class="meta">Cupos libres del ${esc(dia(datos.desde))} al ${esc(dia(datos.hasta))}.</p>
+      <h3 class="subtitulo">Oferta por servicio y zona</h3>
+      ${tablaReporte(['Servicio', 'Zona', 'Prestadores', 'Cupos libres'], oferta.map((f) => [
+        `<b>${esc(f.servicioNombre || 'Servicio')}</b>`,
+        esc(f.zona || '—'),
+        String(f.prestadores),
+        String(f.cupos),
+      ]), { derecha: [2, 3] })}
+      <h3 class="subtitulo">Demanda sin oferta</h3>
+      ${demanda.length
+        ? tablaReporte(['Servicio', 'Zona', 'Solicitudes pendientes'], demanda.map((d) => [
+          `<b>${esc(d.servicioNombre || 'Servicio')}</b>`,
+          esc(d.zona || '—'),
+          String(d.solicitudes),
+        ]), { derecha: [2] })
+        : '<p class="meta">No hay solicitudes pendientes sin cupo.</p>'}`;
+  }
+
+  if (nombre === 'ingresos') {
+    const filas = datos.map((f) => [
+      esc(mesLegible(f.mes)),
+      esc(f.categoria || '—'),
+      esc(nombreModalidad(f.modalidad)),
+      esc(f.zona || '—'),
+      String(f.ordenes || 0),
+      dinero(f.facturacion),
+      dinero(f.comision),
+      dinero(f.reembolsos),
+      `<b>${dinero(f.neto)}</b>`,
+      dinero(f.ticketPromedio),
+    ]);
+    const suma = (campo) => datos.reduce((total, f) => total + Number(f[campo] || 0), 0);
+    const totales = datos.length ? [
+      '<b>Totales</b>', '', '', '',
+      String(suma('ordenes')),
+      dinero(suma('facturacion')),
+      dinero(suma('comision')),
+      dinero(suma('reembolsos')),
+      `<b>${dinero(suma('neto'))}</b>`,
+      dinero(suma('facturacion') / (suma('ordenes') || 1)),
+    ] : null;
+    return tablaReporte(
+      ['Mes', 'Categoría', 'Modalidad', 'Zona', 'Órdenes', 'Facturación', 'Comisión', 'Reembolsos', 'Neto', 'Ticket prom.'],
+      filas,
+      { derecha: [4, 5, 6, 7, 8, 9], totales }
+    );
+  }
+
+  if (nombre === 'masContratados') {
+    const filas = datos.map((f) => [
+      `<b>${esc(f.nombre || 'Servicio')}</b>`,
+      String(f.ordenes || 0),
+      dinero(f.ingreso),
+      dinero(f.reembolsos),
+      `<b>${dinero(f.neto)}</b>`,
+    ]);
+    const suma = (campo) => datos.reduce((total, f) => total + Number(f[campo] || 0), 0);
+    const totales = datos.length ? [
+      '<b>Totales</b>', String(suma('ordenes')), dinero(suma('ingreso')), dinero(suma('reembolsos')), `<b>${dinero(suma('neto'))}</b>`,
+    ] : null;
+    return tablaReporte(['Servicio', 'Órdenes', 'Ingreso', 'Reembolsos', 'Neto'], filas, { derecha: [1, 2, 3, 4], totales });
+  }
+
+  if (nombre === 'tarifas') {
+    const filas = datos.map((p) => [
+      `<b>${esc(p.nombre)}</b>`,
+      chipEstado(p.estado),
+      esc((p.zonas || []).join(', ') || '—'),
+      p.calificacion?.total
+        ? `${Number(p.calificacion.promedio || 0).toFixed(1)} <span class="meta">(${p.calificacion.total})</span>`
+        : '<span class="meta">Sin calificar</span>',
+      (p.servicios || []).length
+        ? `<div class="lista-servicios">${p.servicios.map((s) => `<div><b>${esc(s.nombre || 'Servicio')}</b>
+            <span class="meta">${dinero(s.tarifa)}${s.unidad ? ' / ' + esc(s.unidad) : ''}${s.categoria ? ' · ' + esc(s.categoria) : ''}</span></div>`).join('')}</div>`
+        : '<span class="meta">Sin servicios</span>',
+    ]);
+    return tablaReporte(['Prestador', 'Estado', 'Zonas', 'Calificación', 'Servicios (tarifa)'], filas);
+  }
+
+  if (nombre === 'porZona') {
+    const zonas = datos.zonas || {};
+    const claves = Object.keys(zonas).sort((a, b) => {
+      if (a === 'remoto') return 1;
+      if (b === 'remoto') return -1;
+      return a.localeCompare(b, 'es');
+    });
+    if (!claves.length) return sinDatos('No hay franjas libres futuras para este servicio.');
+    return `<p class="meta">Servicio: <b>${esc(datos.servicio?.nombre || '—')}</b></p>` + claves.map((zona) => `
+      <h3 class="subtitulo">${zona === 'remoto' ? 'Remoto' : esc(zona)}</h3>
+      ${tablaReporte(['Prestador', 'Día', 'Horario', 'Modalidad'], (zonas[zona] || []).map((f) => [
+        `<b>${esc(f.prestador)}</b>`,
+        esc(dia(f.fecha)),
+        `${esc(f.desde)}–${esc(f.hasta)}`,
+        esc(nombreModalidad(f.modalidad)),
+      ]))}`).join('');
+  }
+
+  if (nombre === 'caracterizacion') {
+    if (!datos.total) return sinDatos('Ningún usuario coincide con esos filtros.');
+    const filas = datos.usuarios.map((u) => [
+      `<b>${esc(u.nombre)}</b><div class="meta">${esc(u.email || '')}</div>`,
+      esc(u.ciudad || u.zona || '—'),
+      (u.idiomas || []).map((x) => esc(x)).join(', ') || '—',
+      (u.habilidades || []).map((x) => esc(x)).join(', ') || '—',
+      (u.posibles || []).length
+        ? `<div class="etiquetas">${u.posibles.map((s) => `<span>${esc(s.nombre)}</span>`).join('')}</div>`
+        : '—',
+    ]);
+    return `<p class="meta">${datos.total} usuario(s) encontrados.</p>
+      ${tablaReporte(['Usuario', 'Ciudad', 'Idiomas', 'Habilidades', 'Servicios posibles'], filas)}`;
+  }
+
+  return sinDatos();
+}
+
+function seccionReportes() {
+  if (!reportes.filtros.porZona.servicio && estado.servicios.length) {
+    reportes.filtros.porZona.servicio = estado.servicios[0]._id;
+  }
+  const [id, , descripcion] = metaReporte(reportes.activo);
+  const campos = camposReporte(id);
+  const cache = reportes.datos[id];
+  return `<div class="panel" id="panelReportes">
+    <div class="panel-cabecera">
+      <div><h2>Reportes</h2><p class="meta">${esc(descripcion)}</p></div>
+    </div>
+    <div class="filtros" id="reportesTabs">
+      ${REPORTES.map(([rid, nombre]) => `<button type="button" class="chip ${rid === id ? 'activo' : ''}" data-accion="reporte" data-valor="${rid}">${esc(nombre)}</button>`).join('')}
+    </div>
+    ${campos.length ? `<form class="formulario formulario-reporte" id="formReporte">
+      ${campos.map(campoHTML).join('')}
+      <div class="acciones">
+        <button type="button" class="boton mini" data-accion="limpiar-reporte">Limpiar</button>
+        <button class="boton oscuro mini">Actualizar</button>
+      </div>
+    </form>` : ''}
+    <div id="reporteResultado">${cache === undefined ? '<p class="meta">Cargando reporte…</p>' : cuerpoReporte(id, cache)}</div>
+  </div>`;
+}
+
+async function cargarReporte(forzar = false) {
+  const nombre = reportes.activo;
+  const cont = $('#reporteResultado');
+  if (!cont) return;
+  if (!forzar && reportes.datos[nombre] !== undefined) {
+    cont.innerHTML = cuerpoReporte(nombre, reportes.datos[nombre]);
+    return;
+  }
+  const ruta = consultaReporte(nombre);
+  if (!ruta) {
+    cont.innerHTML = '<p class="meta">No hay servicios para consultar.</p>';
+    return;
+  }
+  cont.innerHTML = '<p class="meta">Cargando reporte…</p>';
+  try {
+    const datos = await api(ruta);
+    if (reportes.activo !== nombre || !$('#reporteResultado')) return;
+    reportes.datos[nombre] = datos;
+    $('#reporteResultado').innerHTML = cuerpoReporte(nombre, datos);
+  } catch (error) {
+    if (reportes.activo !== nombre || !$('#reporteResultado')) return;
+    $('#reporteResultado').innerHTML = `<p class="error-reporte">${esc(error.message)}</p>`;
+  }
+}
+
 // ---------- Vista: Gestion ----------
 function vistaGestion() {
   if (!esAdmin()) {
@@ -971,7 +1263,7 @@ function vistaGestion() {
     <button class="enlace" data-accion="editar-${tipo}" data-id="${id}">Editar</button>
     <button class="enlace peligro" data-accion="eliminar-${tipo}" data-id="${id}">Eliminar</button></td>`;
   return `<section class="pagina">
-    <div class="encabezado"><div><h1>Gestión</h1><p>Clientes de la plataforma y limpieza de categorías.</p></div></div>
+    <div class="encabezado"><div><h1>Gestión</h1><p>Clientes, categorías y reportes de la plataforma.</p></div></div>
     <div class="dos-columnas">
       ${tabla('Clientes', 'usuario', ['Nombre', 'Ciudad'], estado.usuarios.map((u) =>
         `<tr><td><b>${esc(u.nombre)}</b><div class="meta">${esc(u.email)}</div></td><td>${esc(u.ciudad || '')}</td>${botones('usuario', u._id)}</tr>`))}
@@ -979,6 +1271,7 @@ function vistaGestion() {
         `<tr><td><b>${esc(c.nombre)}</b><div class="meta">${esc(c.descripcion || '')}</div></td>
          <td>${estado.servicios.filter((s) => s.categoriaId?._id === c._id).length}</td>${botones('categoria', c._id)}</tr>`))}
     </div>
+    ${seccionReportes()}
   </section>`;
 }
 
@@ -1012,6 +1305,7 @@ function pintar() {
       publicar(ev.target);
     });
   }
+  if (nombre === 'gestion' && esAdmin() && $('#reporteResultado')) cargarReporte();
 }
 
 window.addEventListener('hashchange', () => { pintar(); window.scrollTo(0, 0); });
@@ -1020,6 +1314,13 @@ document.addEventListener('submit', (ev) => {
   if (ev.target.id === 'formSesion') {
     ev.preventDefault();
     enviarSesion(ev.target);
+    return;
+  }
+  if (ev.target.id === 'formReporte') {
+    ev.preventDefault();
+    reportes.filtros[reportes.activo] = Object.fromEntries(new FormData(ev.target));
+    delete reportes.datos[reportes.activo];
+    cargarReporte(true);
     return;
   }
   if (ev.target.id !== 'formBuscar') return;
@@ -1076,6 +1377,12 @@ document.addEventListener('click', (ev) => {
     'nuevo-categoria': () => editarRecurso('categoria'),
     'editar-categoria': () => editarRecurso('categoria', id),
     'eliminar-categoria': () => eliminar('/categorias', id, nombreDe('categorias', id)),
+    reporte: () => { reportes.activo = valor; pintar(); },
+    'limpiar-reporte': () => {
+      reportes.filtros[reportes.activo] = filtrosInicialesReportes()[reportes.activo];
+      delete reportes.datos[reportes.activo];
+      pintar();
+    },
   };
   acciones[accion]?.();
 });

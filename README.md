@@ -25,7 +25,7 @@ intenta usar el mismo puerto y no arranca.
 npm install
 copy .env.example .env      (ajustar MONGODB_URI si usan Atlas)
 docker compose up -d redis  (o REDIS_URL=memoria en el .env)
-npm run seed                (carga datos de ejemplo; BORRA los datos que haya en la base)
+npm run seed                (carga handleservice_colecciones.json; BORRA los datos que haya en la base)
 npm run dev                 (servidor en http://localhost:3000)
 npm test                    (pruebas con MongoDB y Redis en memoria; no tocan tu base)
 ```
@@ -33,6 +33,13 @@ npm test                    (pruebas con MongoDB y Redis en memoria; no tocan tu
 El `seed` solo hace falta la primera vez: si la base ya tiene datos, sáltalo. Al arrancar, la consola
 debe mostrar `[MongoDB] conectado a ...`. Redis se conecta la primera vez que se bloquea una franja; si
 no está disponible, esa acción responde 503 y el resto de la aplicación sigue funcionando.
+
+El `seed` lee **`handleservice_colecciones.json`** (formato extendido de MongoDB: `$oid`/`$date`) con las
+colecciones `categorias`, `servicios`, `usuarios`, `disponibilidad`, `ordenes` y `liquidaciones`. Por defecto
+lo busca en la raíz del repositorio (junto a `Handle-Service/`) y en la propia carpeta `Handle-Service/`; se
+puede indicar otra ruta con `COLECCIONES_FILE=/ruta/al/archivo.json`. El formato nuevo de `disponibilidad`
+agrupa las franjas por día (`franjas[]`) y se aplana a un documento por franja al cargar, conservando el `_id`
+de cada franja para que `orden.franja` siga apuntando correctamente.
 
 La interfaz web queda en http://localhost:3000 y la API en http://localhost:3000/api.
 
@@ -53,12 +60,13 @@ Se aceptan además los nombres anteriores (`usuario`, `admin`) y el campo `rol` 
 | `prestador` | `prestador` | Publica servicios, edita su perfil, oferta servicios y certificaciones, cotiza órdenes solicitadas y gestiona las que tiene asignadas. |
 | `administrador` | `admin` | Acceso total: categorías, servicios, usuarios, prestadores y órdenes. |
 
-Cuentas del `seed` (contraseña = misma palabra con `12345`):
+Cuentas del `seed` (del `handleservice_colecciones.json`). Si el JSON trae un `passwordHash` que no es
+`scrypt`, el seed genera la clave `<nombre-del-correo>12345`:
 
-- `admin@example.com` / `admin12345`
-- `ana.gomez@example.com` / `ana12345`
-- `marta.rios@example.com` / `marta12345`
-- `joao.pereira@example.com` / `joao12345`
+- `carlos@example.com` / `carlos12345` (administrador)
+- `maria@example.com` / `maria12345` (cliente y prestador)
+- `laura@example.com` / `laura12345` (cliente)
+- `andres@example.com` / `andres12345` (prestador)
 
 También se puede crear una cuenta desde la interfaz (botón **Ingresar** → **Regístrate**) o con
 `POST /api/auth/registro` indicando `roles: ["cliente"]` o `roles: ["prestador"]` (también se acepta
@@ -88,11 +96,12 @@ no romper clientes existentes (`activa` ↔ `estado`, `esInusual` ↔ `inusual`,
 | Colección | Campos |
 |---|---|
 | `categorias` | `_id`, `nombre` (único), `descripcion`, `estado` (`activo`/`inactivo`). RF-05: no se elimina si hay servicios que la referencian. |
-| `servicios` | `_id`, `nombre`, `descripcion`, `categoria` (nombre), `etiquetas`, `modalidades` (`domicilio`/`remoto`/`local`), `inusual`, `estado` (`activo`/`retirado`). Búsqueda de texto sobre nombre, descripción, etiquetas y categoría (RF-03/RF-04). |
-| `usuarios` | `_id`, `nombre`, `email` (único), `passwordHash`, `roles[]`, `estado` (`activo`/`suspendido`/`bloqueado`), `direcciones[]`, `ciudad`, `zona`, `caracterizacion`, `idiomas[]`, `habilidades[]` y `perfilPrestador` opcional. |
-| `perfilPrestador` (embebido) | `documento`, `zonasCobertura[]`, `modalidades[]`, `servicios[]` (`_id`, `nombre`, `categoria`, `tarifa`), `certificaciones[]` (`nombre`, `institucion`, `fechaEmision`, `fechaVencimiento`, `vigente` — RF-32), `calificacion` (`promedio`, `total`). |
-| `disponibilidades` | `_id`, `prestador`, `servicio`, `fecha` (día, a medianoche UTC), `horaInicio`/`horaFin` (`HH:mm`), `modalidad` (`domicilio`/`remoto`/`local`), `zona` (obligatoria salvo en remoto), `estado` (`disponible`/`bloqueada`/`confirmada`/`cancelada`), `bloqueo` (cliente, expiraEn), `orden`, `snapshot` (nombrePrestador, nombreServicio). |
-| `ordenes` | `_id`, `cliente`, `servicio`, `prestador`, `franja` (opcional), `estado`, `snapshot` (nombreCliente, nombrePrestador, nombreServicio, categoria, modalidad, zona, tarifa, inusual, descripcionSolicitud, fechaSolicitud), `cancelacion` (quien, fecha, razon, penalizacion), `calificacion` (puntaje, comentario, fecha). |
+| `servicios` | `_id`, `nombre`, `descripcion`, `categoria` (nombre; en el JSON puede llegar como `{_id, nombre}`), `etiquetas`, `modalidades` (`domicilio`/`remoto`/`local`), `inusual`, `estado` (`activo`/`retirado`), `requisitos` (`certificacionMinima`, `nivelVerificacion`). Búsqueda de texto sobre nombre, descripción, etiquetas y categoría (RF-03/RF-04). |
+| `usuarios` | `_id`, `nombre`, `email` (único), `passwordHash`, `roles[]`, `estado` (`activo`/`suspendido`/`bloqueado`), `direcciones[]` (`alias`/`detalle`→`direccion`), `ciudad`, `zona`, `caracterizacion`, `idiomas[]`, `habilidades[]` y `perfilPrestador` opcional. |
+| `perfilPrestador` (embebido) | `documento`, `zonasCobertura[]`, `modalidades[]`, `servicios[]` (`_id`, `nombre`, `categoria`, `tarifa`), `certificaciones[]` (`nombre`, `institucion`, `fechaEmision`, `fechaVencimiento`, `vigente` — RF-32), `calificacion` (`promedio`, `total`), `horarioBase`, `verificacion` (`nivel`, `antecedentes`, `fechaVencimiento`) y `estado` (`pendiente`/`verificado`/`suspendido`/`activo`). |
+| `disponibilidades` | `_id`, `prestador`, `servicio`, `fecha` (día, a medianoche UTC), `horaInicio`/`horaFin` (`HH:mm`), `modalidad` (`domicilio`/`remoto`/`local`), `zona` (obligatoria salvo en remoto), `estado` (`disponible`/`bloqueada`/`confirmada`/`cancelada`), `bloqueo` (cliente, expiraEn), `orden`, `snapshot` (nombrePrestador, nombreServicio). El JSON agrupa las franjas por día (`franjas[]`); al sembrar se aplana a un documento por franja (se conserva su `_id`). |
+| `ordenes` | `_id`, `cliente`, `servicio`, `prestador`, `franja` (opcional), `estado` (incluye `en_camino`), `snapshot`, `descripcionSolicitud`, `fechaSolicitud`, `cotizaciones[]` (`prestador`, `valor`, `mensaje`, `expiraEn`, `estado`), `factura` (`numero`, `valorBase`, `adicionales[]`, `comision`, `valorTotal`, `valorNeto`, `estado`, `pago`, `reembolsos[]`), `reclamos[]`, `verificacion` (`inicioConfirmadoEn`, `finConfirmadoEn`), `moderacion` (`estado`, `motivo`), `adicionales[]`, `cancelacion` (`quien`, `fecha`, `razon`, `penalizacion`), `calificacion` (puntaje, comentario, fecha). |
+| `liquidaciones` | `_id`, `prestador`, `nombrePrestador`, `periodo` (`desde`, `hasta`), `lineas[]` (`orden`, `servicio`, `fechaPago`, `valorTotal`, `comision`, `reembolso`, `neto`), `totales` (`ordenes`, `bruto`, `comision`, `reembolsos`, `neto`), `estado` (`pendiente`/`pagada`/`cancelada`), `generadaEn`, `pagadaEn`. |
 
 El flujo completo de la orden (cotizada, asignada/aceptada, agendada, en ejecución, finalizada,
 pagada, calificada, cancelada, en reclamo) se conserva; `snapshot` congela los datos de la
@@ -123,7 +132,7 @@ handle-service/
 │   ├── middlewares/         autenticacion, autorizacion y manejo de errores
 │   ├── utils/password.js    hash scrypt y verificacion de contraseñas
 │   └── seed/seed.js         datos de ejemplo
-├── test/                    pruebas de la API (auth, reportes, disponibilidad, bloqueos)
+├── test/                    pruebas de la API (auth, órdenes, bloqueos, disponibilidad, reportes)
 ├── .env.example
 ├── docker-compose.yml
 └── package.json
@@ -142,7 +151,8 @@ handle-service/
 | Ordenes | `GET, POST /api/ordenes` · `GET /api/ordenes/:id` · `PATCH /api/ordenes/:id/estado` · acepta `cliente`/`servicio`/`prestador` y `snapshot`, `cancelacion`, `calificacion` |
 | Disponibilidad | `GET, POST /api/disponibilidad` · `GET /api/disponibilidad/libres` (franjas libres) · `GET, POST, DELETE /api/disponibilidad/:id/bloqueo` (bloqueo de 10 min) · `GET, DELETE /api/disponibilidad/:id` · filtros `prestador`, `servicio`, `fecha`, `desde`, `hasta`, `modalidad`, `zona`, `estado` |
 | Imagenes | `POST /api/imagenes` |
-| Reportes | `GET /api/reportes/ranking-prestadores` (solo admin) |
+| Liquidaciones | `GET, POST /api/liquidaciones` · `GET /api/liquidaciones/:id` · filtros `prestador`, `estado`. El `POST` lo puede usar el propio prestador o un admin |
+| Reportes | `GET /api/reportes/ranking-prestadores` · `GET /api/reportes/cobertura` · `GET /api/reportes/ingresos` · `GET /api/reportes/servicios-mas-contratados` · `GET /api/reportes/prestadores-tarifas` · `GET /api/reportes/disponibilidad/:servicioId` · `GET /api/reportes/caracterizacion` (todos solo admin) |
 
 ## Reporte RP-02
 
@@ -152,6 +162,37 @@ Ranking de prestadores por `perfilPrestador.calificacion.promedio` y número de 
 `calificacionPromedio`, `totalCalificaciones`, `zonas` y `serviciosOfrecidos` como alias.
 
 Filtros disponibles: `?zona=Chapinero&estado=verificado&minCalificacion=4&limite=10`.
+
+## Reportes de negocio
+
+Todos requieren token de **administrador** (`Authorization: Bearer <token>`) y están en
+`src/controllers/reportesNegocio.js`:
+
+| Reporte | Ruta | Qué devuelve |
+|---|---|---|
+| Cobertura | `GET /api/reportes/cobertura?dias=7` | Prestadores activos/verificados con cupos libres por servicio y zona, más la demanda (`solicitada`) sin cupos. `dias` va de 1 a 90. |
+| Ingresos y comisiones | `GET /api/reportes/ingresos` | Facturación, comisión, reembolsos, neto y ticket promedio por mes, categoría, modalidad y zona. Filtros: `categoria`, `modalidad`, `zona`, `desde`, `hasta` (fecha de pago). |
+| Servicios más contratados | `GET /api/reportes/servicios-mas-contratados?desde=2026-12-01&hasta=2026-12-31` | Órdenes e ingresos por servicio, contando las que tienen el evento `finalizada` en el rango. `desde` y `hasta` son obligatorios. |
+| Prestadores y tarifas | `GET /api/reportes/prestadores-tarifas` | Prestadores con sus servicios, tarifas, unidad, calificación y zonas. Filtros opcionales: `estado`, `zona`. |
+| Disponibilidad por zona | `GET /api/reportes/disponibilidad/:servicioId` | Franjas libres futuras del servicio agrupadas por zona; las remotas quedan en la clave `remoto`. |
+| Caracterización | `GET /api/reportes/caracterizacion` | Usuarios filtrados por `idioma`, `habilidad` y `ciudad`, con los servicios del catálogo que coinciden con sus habilidades (etiquetas). |
+
+Notas de cálculo:
+
+- Los ingresos usan `factura.valorTotal` y `factura.comision.valor`; el **neto resta los
+  reembolsos parciales** de `factura.reembolsos[].monto` al `factura.valorNeto` (si no existe,
+  se calcula `valorTotal - comisión`). Así el reporte coincide con la liquidación del seed:
+  `5400 - 1000 = 4400`.
+- La fecha de pago se toma de `factura.pago.fecha`; si falta, del evento `pagada` del historial
+  y, en último caso, de `factura.fechaEmision`.
+- Los reportes que agrupan por `snapshot.*` usan los datos congelados de la orden, no el
+  catálogo actual.
+- Las fechas de consulta se interpretan como días calendario de Bogotá (`America/Bogota`,
+  UTC-5).
+
+En la interfaz web, el administrador los encuentra en **Gestión → Reportes**: seis pestañas con
+sus filtros, tablas y totales. Los reportes se cargan bajo demanda y se guardan en caché mientras
+no cambien los filtros.
 
 ## Disponibilidad del prestador
 

@@ -13,7 +13,7 @@ const disponibilidadSchema = new Schema(
   {
     prestador: { type: Schema.Types.ObjectId, ref: 'Usuario', required: true },
     servicio: { type: Schema.Types.ObjectId, ref: 'Servicio', required: true },
-    // Día de la franja, guardado a medianoche UTC (solo importa la fecha).
+    // Dia de la franja, guardado a medianoche UTC (solo importa la fecha).
     fecha: { type: Date, required: [true, 'La fecha es obligatoria'] },
     horaInicio: {
       type: String,
@@ -38,7 +38,7 @@ const disponibilidadSchema = new Schema(
       enum: ['disponible', 'bloqueada', 'confirmada', 'cancelada'],
       default: 'disponible',
     },
-    // Copia del bloqueo de Redis, para que MongoDB refleje quién la tiene y hasta cuándo.
+    // Copia del bloqueo de Redis, para que MongoDB refleje quien la tiene y hasta cuando.
     bloqueo: {
       type: new Schema(
         {
@@ -55,6 +55,11 @@ const disponibilidadSchema = new Schema(
       nombrePrestador: { type: String, trim: true },
       nombreServicio: { type: String, trim: true },
     },
+    // Metadatos del formato anidado de colecciones (dia padre y expiracion del lote).
+    diaPadre: { type: Schema.Types.ObjectId, ref: 'Disponibilidad' },
+    creadoEn: { type: Date },
+    actualizadoEn: { type: Date },
+    expiraEn: { type: Date },
   },
   {
     timestamps: true,

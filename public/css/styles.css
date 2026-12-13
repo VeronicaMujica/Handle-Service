@@ -203,3 +203,14 @@ dialog .etiquetas { margin-top: 12px; }
 .franja-apartada { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--borde); border-radius: var(--radio); margin-bottom: 8px; }
 .franja-apartada .cuenta { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 20px; }
 .franja-apartada .cuenta.urgente { color: #c0392b; }
+
+/* Reportes de negocio (vista Gestion) */
+#reportesTabs { margin-bottom: 16px; }
+.formulario-reporte { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin: 6px 0 20px; }
+.formulario-reporte .acciones { margin-top: 0; }
+.tabla-scroll { overflow-x: auto; }
+.tabla-scroll table { min-width: 560px; }
+th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr.totales td { font-weight: 700; border-top: 2px solid var(--borde); border-bottom: 0; }
+.lista-servicios { display: grid; gap: 4px; }
+.error-reporte { color: #b3261e; font-size: 13.5px; }

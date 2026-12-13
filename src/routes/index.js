@@ -24,6 +24,7 @@ router.use('/prestadores', require('./prestadores.routes'));
 router.use('/usuarios', require('./usuarios.routes'));
 router.use('/ordenes', require('./ordenes.routes'));
 router.use('/disponibilidad', require('./disponibilidad.routes'));
+router.use('/liquidaciones', require('./liquidaciones.routes'));
 router.use('/reportes', require('./reportes.routes'));
 
 module.exports = router;

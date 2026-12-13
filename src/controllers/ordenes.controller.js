@@ -43,7 +43,7 @@ function puedeCambiar(req, orden, estado) {
     if (actual === 'solicitada' && estado === 'cotizada') return true;
     if (
       idDe(orden.prestador || orden.prestadorId) === req.auth.id &&
-      ['agendada', 'en_ejecucion', 'finalizada'].includes(estado)
+      ['agendada', 'en_camino', 'en_ejecucion', 'finalizada'].includes(estado)
     ) {
       return true;
     }
