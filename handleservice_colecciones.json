@@ -1,0 +1,1206 @@
+{
+  "categorias": [
+    {
+      "_id": {
+        "$oid": "674a00000000000000000001"
+      },
+      "nombre": "Electrónica",
+      "descripcion": "Reparación, instalación y soporte de dispositivos electrónicos",
+      "estado": "activo"
+    },
+    {
+      "_id": {
+        "$oid": "674a00000000000000000002"
+      },
+      "nombre": "Hogar",
+      "descripcion": "Mantenimiento, limpieza y arreglos del hogar",
+      "estado": "activo"
+    },
+    {
+      "_id": {
+        "$oid": "674a00000000000000000003"
+      },
+      "nombre": "Eventos y servicios inusuales",
+      "descripcion": "Acompañamiento, representación y encargos poco comunes",
+      "estado": "activo"
+    },
+    {
+      "_id": {
+        "$oid": "674a00000000000000000004"
+      },
+      "nombre": "Antigüedades",
+      "descripcion": "Categoría sin servicios, útil para probar RF-05",
+      "estado": "inactivo"
+    }
+  ],
+  "servicios": [
+    {
+      "_id": {
+        "$oid": "674b00000000000000000001"
+      },
+      "nombre": "Reparación de Computadoras",
+      "descripcion": "Servicio de reparación y mantenimiento de computadoras",
+      "categoria": {
+        "_id": {
+          "$oid": "674a00000000000000000001"
+        },
+        "nombre": "Electrónica"
+      },
+      "etiquetas": [
+        "pc",
+        "laptop",
+        "mantenimiento",
+        "formateo"
+      ],
+      "modalidades": [
+        "domicilio",
+        "remoto"
+      ],
+      "inusual": false,
+      "requisitos": {
+        "certificacionMinima": null,
+        "nivelVerificacion": 1
+      },
+      "estado": "activo"
+    },
+    {
+      "_id": {
+        "$oid": "674b00000000000000000002"
+      },
+      "nombre": "Limpieza de Alfombras",
+      "descripcion": "Servicio profesional de limpieza de alfombras y tapetes",
+      "categoria": {
+        "_id": {
+          "$oid": "674a00000000000000000002"
+        },
+        "nombre": "Hogar"
+      },
+      "etiquetas": [
+        "alfombra",
+        "tapete",
+        "limpieza",
+        "lavado"
+      ],
+      "modalidades": [
+        "domicilio",
+        "local"
+      ],
+      "inusual": false,
+      "requisitos": {
+        "certificacionMinima": null,
+        "nivelVerificacion": 1
+      },
+      "estado": "activo"
+    },
+    {
+      "_id": {
+        "$oid": "674b00000000000000000003"
+      },
+      "nombre": "Llorón profesional para funerales",
+      "descripcion": "Persona que acompaña y llora durante una ceremonia fúnebre",
+      "categoria": {
+        "_id": {
+          "$oid": "674a00000000000000000003"
+        },
+        "nombre": "Eventos y servicios inusuales"
+      },
+      "etiquetas": [
+        "funeral",
+        "duelo",
+        "acompañamiento",
+        "ceremonia"
+      ],
+      "modalidades": [
+        "local"
+      ],
+      "inusual": true,
+      "requisitos": {
+        "certificacionMinima": null,
+        "nivelVerificacion": 2
+      },
+      "estado": "activo"
+    },
+    {
+      "_id": {
+        "$oid": "674b00000000000000000004"
+      },
+      "nombre": "Intérprete de portugués para reuniones",
+      "descripcion": "Traducción oral en reuniones",
+      "categoria": {
+        "_id": {
+          "$oid": "674a00000000000000000003"
+        },
+        "nombre": "Eventos y servicios inusuales"
+      },
+      "etiquetas": [
+        "portugués",
+        "traducción",
+        "intérprete"
+      ],
+      "modalidades": [
+        "local",
+        "remoto"
+      ],
+      "inusual": true,
+      "requisitos": {
+        "certificacionMinima": null,
+        "nivelVerificacion": 1
+      },
+      "estado": "activo"
+    }
+  ],
+  "usuarios": [
+    {
+      "_id": {
+        "$oid": "674c00000000000000000001"
+      },
+      "nombre": "Carlos Ramirez",
+      "email": "carlos@example.com",
+      "passwordHash": "$2b$10$hashed_password_1",
+      "roles": [
+        "admin"
+      ],
+      "estado": "activo",
+      "direcciones": [],
+      "caracterizacion": null,
+      "perfilPrestador": null
+    },
+    {
+      "_id": {
+        "$oid": "674c00000000000000000002"
+      },
+      "nombre": "Maria Torres",
+      "email": "maria@example.com",
+      "passwordHash": "$2b$10$hashed_password_2",
+      "roles": [
+        "cliente",
+        "prestador"
+      ],
+      "estado": "activo",
+      "direcciones": [
+        {
+          "alias": "Casa",
+          "zona": "Colombia, Tulua, Centro",
+          "detalle": "Cra 25 #20-10"
+        }
+      ],
+      "caracterizacion": {
+        "idiomas": [
+          "español",
+          "inglés"
+        ],
+        "habilidades": [
+          "electrónica",
+          "redes"
+        ],
+        "experienciaAnios": 6
+      },
+      "perfilPrestador": {
+        "documento": "1112345678",
+        "zonasCobertura": [
+          "Colombia, Tulua, Centro",
+          "Colombia, Tulua, Norte"
+        ],
+        "modalidades": [
+          "domicilio",
+          "remoto"
+        ],
+        "horarioBase": {
+          "lunes-viernes": "08:00-18:00"
+        },
+        "servicios": [
+          {
+            "_id": {
+              "$oid": "674b00000000000000000001"
+            },
+            "nombre": "Reparación de Computadoras",
+            "categoria": "Electrónica",
+            "tarifa": 5000
+          },
+          {
+            "_id": {
+              "$oid": "674b00000000000000000002"
+            },
+            "nombre": "Limpieza de Alfombras",
+            "categoria": "Hogar",
+            "tarifa": 3000
+          }
+        ],
+        "certificaciones": [
+          {
+            "nombre": "Certificación en Reparación de Computadoras",
+            "institucion": "Instituto Tecnológico de Computación",
+            "fechaEmision": {
+              "$date": "2023-05-15T00:00:00Z"
+            },
+            "fechaVencimiento": {
+              "$date": "2033-05-15T00:00:00Z"
+            },
+            "vigente": true
+          },
+          {
+            "nombre": "Curso básico de redes",
+            "institucion": "Centro de Formación Técnica",
+            "fechaEmision": {
+              "$date": "2022-03-10T00:00:00Z"
+            },
+            "fechaVencimiento": {
+              "$date": "2025-03-10T00:00:00Z"
+            },
+            "vigente": false
+          }
+        ],
+        "verificacion": {
+          "nivel": 2,
+          "antecedentes": true,
+          "fechaVencimiento": {
+            "$date": "2027-05-15T00:00:00Z"
+          }
+        },
+        "calificacion": {
+          "promedio": 4.5,
+          "total": 18
+        },
+        "estado": "activo"
+      }
+    },
+    {
+      "_id": {
+        "$oid": "674c00000000000000000003"
+      },
+      "nombre": "Laura Gómez",
+      "email": "laura@example.com",
+      "passwordHash": "$2b$10$hashed_password_3",
+      "roles": [
+        "cliente"
+      ],
+      "estado": "activo",
+      "direcciones": [
+        {
+          "alias": "Apartamento",
+          "zona": "Colombia, Tulua, Centro",
+          "detalle": "Calle 26 #30-15 Apto 402"
+        }
+      ],
+      "caracterizacion": {
+        "idiomas": [
+          "español",
+          "portugués"
+        ],
+        "habilidades": [],
+        "experienciaAnios": 0
+      },
+      "perfilPrestador": null
+    },
+    {
+      "_id": {
+        "$oid": "674c00000000000000000004"
+      },
+      "nombre": "Andrés Valencia",
+      "email": "andres@example.com",
+      "passwordHash": "$2b$10$hashed_password_4",
+      "roles": [
+        "prestador"
+      ],
+      "estado": "activo",
+      "direcciones": [],
+      "caracterizacion": {
+        "idiomas": [
+          "español"
+        ],
+        "habilidades": [
+          "actuación",
+          "teatro"
+        ],
+        "experienciaAnios": 4
+      },
+      "perfilPrestador": {
+        "documento": "1098765432",
+        "zonasCobertura": [
+          "Colombia, Tulua, Centro"
+        ],
+        "modalidades": [
+          "local",
+          "domicilio"
+        ],
+        "horarioBase": {
+          "lunes-sabado": "07:00-20:00"
+        },
+        "servicios": [
+          {
+            "_id": {
+              "$oid": "674b00000000000000000001"
+            },
+            "nombre": "Reparación de Computadoras",
+            "categoria": "Electrónica",
+            "tarifa": 6500
+          },
+          {
+            "_id": {
+              "$oid": "674b00000000000000000003"
+            },
+            "nombre": "Llorón profesional para funerales",
+            "categoria": "Eventos y servicios inusuales",
+            "tarifa": 80000
+          }
+        ],
+        "certificaciones": [],
+        "verificacion": {
+          "nivel": 2,
+          "antecedentes": true,
+          "fechaVencimiento": {
+            "$date": "2027-03-01T00:00:00Z"
+          }
+        },
+        "calificacion": {
+          "promedio": 4.8,
+          "total": 9
+        },
+        "estado": "activo"
+      }
+    }
+  ],
+  "disponibilidad": [
+    {
+      "_id": {
+        "$oid": "674e00000000000000000001"
+      },
+      "prestador": {
+        "$oid": "674c00000000000000000002"
+      },
+      "servicio": {
+        "$oid": "674b00000000000000000001"
+      },
+      "nombreServicio": "Reparación de Computadoras",
+      "zona": "Colombia, Tulua, Centro",
+      "modalidad": "domicilio",
+      "fecha": {
+        "$date": "2026-12-01T00:00:00Z"
+      },
+      "franjas": [
+        {
+          "_id": {
+            "$oid": "674f00000000000000000001"
+          },
+          "horaInicio": "09:00",
+          "horaFin": "12:00",
+          "estado": "libre",
+          "orden": null
+        },
+        {
+          "_id": {
+            "$oid": "674f00000000000000000002"
+          },
+          "horaInicio": "14:00",
+          "horaFin": "17:00",
+          "estado": "ocupada",
+          "orden": {
+            "$oid": "674d00000000000000000001"
+          }
+        },
+        {
+          "_id": {
+            "$oid": "674f00000000000000000003"
+          },
+          "horaInicio": "17:00",
+          "horaFin": "18:00",
+          "estado": "bloqueada_admin",
+          "orden": null
+        }
+      ],
+      "libres": 1,
+      "creadoEn": {
+        "$date": "2026-11-20T10:00:00Z"
+      },
+      "actualizadoEn": {
+        "$date": "2026-11-27T18:05:00Z"
+      },
+      "expiraEn": null
+    },
+    {
+      "_id": {
+        "$oid": "674e00000000000000000002"
+      },
+      "prestador": {
+        "$oid": "674c00000000000000000002"
+      },
+      "servicio": {
+        "$oid": "674b00000000000000000001"
+      },
+      "nombreServicio": "Reparación de Computadoras",
+      "zona": "Colombia, Tulua, Centro",
+      "modalidad": "domicilio",
+      "fecha": {
+        "$date": "2026-12-16T00:00:00Z"
+      },
+      "franjas": [
+        {
+          "_id": {
+            "$oid": "674f00000000000000000004"
+          },
+          "horaInicio": "09:00",
+          "horaFin": "12:00",
+          "estado": "libre",
+          "orden": null
+        },
+        {
+          "_id": {
+            "$oid": "674f00000000000000000005"
+          },
+          "horaInicio": "14:00",
+          "horaFin": "17:00",
+          "estado": "libre",
+          "orden": null
+        }
+      ],
+      "libres": 2,
+      "creadoEn": {
+        "$date": "2026-12-01T10:00:00Z"
+      },
+      "actualizadoEn": {
+        "$date": "2026-12-01T10:00:00Z"
+      },
+      "expiraEn": {
+        "$date": "2026-12-17T00:00:00Z"
+      }
+    },
+    {
+      "_id": {
+        "$oid": "674e00000000000000000003"
+      },
+      "prestador": {
+        "$oid": "674c00000000000000000002"
+      },
+      "servicio": {
+        "$oid": "674b00000000000000000002"
+      },
+      "nombreServicio": "Limpieza de Alfombras",
+      "zona": "Colombia, Tulua, Centro",
+      "modalidad": "domicilio",
+      "fecha": {
+        "$date": "2026-12-05T00:00:00Z"
+      },
+      "franjas": [
+        {
+          "_id": {
+            "$oid": "674f00000000000000000006"
+          },
+          "horaInicio": "09:00",
+          "horaFin": "11:00",
+          "estado": "ocupada",
+          "orden": {
+            "$oid": "674d00000000000000000002"
+          }
+        }
+      ],
+      "libres": 0,
+      "creadoEn": {
+        "$date": "2026-11-20T10:00:00Z"
+      },
+      "actualizadoEn": {
+        "$date": "2026-11-27T18:05:00Z"
+      },
+      "expiraEn": null
+    }
+  ],
+  "ordenes": [
+    {
+      "_id": {
+        "$oid": "674d00000000000000000001"
+      },
+      "cliente": {
+        "$oid": "674c00000000000000000003"
+      },
+      "servicio": {
+        "$oid": "674b00000000000000000001"
+      },
+      "prestador": {
+        "$oid": "674c00000000000000000002"
+      },
+      "franja": {
+        "disponibilidad": {
+          "$oid": "674e00000000000000000001"
+        },
+        "franjaId": {
+          "$oid": "674f00000000000000000002"
+        }
+      },
+      "estado": "calificada",
+      "snapshot": {
+        "nombreCliente": "Laura Gómez",
+        "nombrePrestador": "Maria Torres",
+        "nombreServicio": "Reparación de Computadoras",
+        "categoria": "Electrónica",
+        "modalidad": "domicilio",
+        "zona": "Colombia, Tulua, Centro",
+        "tarifa": 5000,
+        "inusual": false
+      },
+      "descripcionSolicitud": "El portátil no enciende después de una caída",
+      "fechaSolicitud": {
+        "$date": "2026-11-27T15:00:00Z"
+      },
+      "cotizaciones": [
+        {
+          "_id": {
+            "$oid": "674100000000000000000001"
+          },
+          "prestador": {
+            "$oid": "674c00000000000000000002"
+          },
+          "valor": 5000,
+          "mensaje": "Puedo ir el 1 de diciembre en la tarde",
+          "expiraEn": {
+            "$date": "2026-11-28T15:00:00Z"
+          },
+          "estado": "aceptada"
+        },
+        {
+          "_id": {
+            "$oid": "674100000000000000000002"
+          },
+          "prestador": {
+            "$oid": "674c00000000000000000004"
+          },
+          "valor": 6500,
+          "mensaje": "Disponible mañana",
+          "expiraEn": {
+            "$date": "2026-11-28T15:00:00Z"
+          },
+          "estado": "descartada"
+        }
+      ],
+      "historialEstados": [
+        {
+          "estado": "solicitada",
+          "fecha": {
+            "$date": "2026-11-27T15:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": "Orden creada"
+        },
+        {
+          "estado": "cotizada",
+          "fecha": {
+            "$date": "2026-11-27T16:30:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000002"
+          },
+          "nota": "Primera cotización recibida"
+        },
+        {
+          "estado": "aceptada",
+          "fecha": {
+            "$date": "2026-11-27T18:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": "Aceptó cot001"
+        },
+        {
+          "estado": "agendada",
+          "fecha": {
+            "$date": "2026-11-27T18:05:00Z"
+          },
+          "actor": "sistema",
+          "nota": "Franja confirmada"
+        },
+        {
+          "estado": "en_camino",
+          "fecha": {
+            "$date": "2026-12-01T18:40:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000002"
+          },
+          "nota": null
+        },
+        {
+          "estado": "en_ejecucion",
+          "fecha": {
+            "$date": "2026-12-01T19:05:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000002"
+          },
+          "nota": "Código de inicio validado"
+        },
+        {
+          "estado": "finalizada",
+          "fecha": {
+            "$date": "2026-12-01T21:20:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000002"
+          },
+          "nota": "Código de fin validado"
+        },
+        {
+          "estado": "pagada",
+          "fecha": {
+            "$date": "2026-12-01T21:40:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": "Pago registrado"
+        },
+        {
+          "estado": "calificada",
+          "fecha": {
+            "$date": "2026-12-02T09:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": null
+        }
+      ],
+      "verificacion": {
+        "inicioConfirmadoEn": {
+          "$date": "2026-12-01T19:05:00Z"
+        },
+        "finConfirmadoEn": {
+          "$date": "2026-12-01T21:20:00Z"
+        }
+      },
+      "factura": {
+        "numero": "F-2026-000123",
+        "fechaEmision": {
+          "$date": "2026-12-01T21:30:00Z"
+        },
+        "mes": "2026-12",
+        "valorBase": 5000,
+        "adicionales": [
+          {
+            "adicional": {
+              "$oid": "674400000000000000000001"
+            },
+            "descripcion": "Cambio de pasta térmica",
+            "valor": 1000
+          }
+        ],
+        "comision": {
+          "porcentaje": 10,
+          "valor": 600
+        },
+        "valorTotal": 6000,
+        "valorNeto": 5400,
+        "estado": "reembolsada_parcial",
+        "pago": {
+          "fecha": {
+            "$date": "2026-12-01T21:40:00Z"
+          },
+          "metodo": "simulado",
+          "referencia": "PAY-8891"
+        },
+        "reembolsos": [
+          {
+            "monto": 1000,
+            "fecha": {
+              "$date": "2026-12-04T11:00:00Z"
+            },
+            "reclamo": {
+              "$oid": "674200000000000000000001"
+            }
+          }
+        ]
+      },
+      "reclamos": [
+        {
+          "_id": {
+            "$oid": "674200000000000000000001"
+          },
+          "motivo": "El equipo vuelve a calentarse",
+          "evidencias": [
+            "https://ejemplo.com/foto1.jpg"
+          ],
+          "fechaApertura": {
+            "$date": "2026-12-03T09:00:00Z"
+          },
+          "estado": "resuelto",
+          "resolucion": {
+            "tipo": "reembolso_parcial",
+            "monto": 1000,
+            "fecha": {
+              "$date": "2026-12-04T11:00:00Z"
+            },
+            "resueltoPor": {
+              "$oid": "674c00000000000000000001"
+            }
+          },
+          "historial": [
+            {
+              "estado": "abierto",
+              "fecha": {
+                "$date": "2026-12-03T09:00:00Z"
+              },
+              "actor": {
+                "$oid": "674c00000000000000000003"
+              }
+            },
+            {
+              "estado": "resuelto",
+              "fecha": {
+                "$date": "2026-12-04T11:00:00Z"
+              },
+              "actor": {
+                "$oid": "674c00000000000000000001"
+              }
+            }
+          ]
+        }
+      ],
+      "cancelacion": {
+        "quien": null,
+        "fecha": null,
+        "razon": null,
+        "penalizacion": 0
+      },
+      "calificacion": {
+        "puntaje": 5,
+        "comentario": "Rápida y amable",
+        "fecha": {
+          "$date": "2026-12-02T09:00:00Z"
+        }
+      },
+      "moderacion": {
+        "estado": "limpia",
+        "motivo": null
+      },
+      "adicionales": [
+        {
+          "_id": {
+            "$oid": "674400000000000000000001"
+          },
+          "descripcion": "Cambio de pasta térmica",
+          "valor": 1000,
+          "propuestoPor": {
+            "$oid": "674c00000000000000000002"
+          },
+          "fechaPropuesta": {
+            "$date": "2026-12-01T20:00:00Z"
+          },
+          "estado": "aprobado",
+          "fechaRespuesta": {
+            "$date": "2026-12-01T20:10:00Z"
+          }
+        }
+      ]
+    },
+    {
+      "_id": {
+        "$oid": "674d00000000000000000002"
+      },
+      "cliente": {
+        "$oid": "674c00000000000000000003"
+      },
+      "servicio": {
+        "$oid": "674b00000000000000000002"
+      },
+      "prestador": {
+        "$oid": "674c00000000000000000002"
+      },
+      "franja": {
+        "disponibilidad": {
+          "$oid": "674e00000000000000000003"
+        },
+        "franjaId": {
+          "$oid": "674f00000000000000000006"
+        }
+      },
+      "estado": "pagada",
+      "snapshot": {
+        "nombreCliente": "Laura Gómez",
+        "nombrePrestador": "Maria Torres",
+        "nombreServicio": "Limpieza de Alfombras",
+        "categoria": "Hogar",
+        "modalidad": "domicilio",
+        "zona": "Colombia, Tulua, Centro",
+        "tarifa": 3000,
+        "inusual": false
+      },
+      "descripcionSolicitud": "Lavar alfombra de la sala",
+      "fechaSolicitud": {
+        "$date": "2026-12-02T15:00:00Z"
+      },
+      "cotizaciones": [
+        {
+          "_id": {
+            "$oid": "674100000000000000000003"
+          },
+          "prestador": {
+            "$oid": "674c00000000000000000002"
+          },
+          "valor": 3000,
+          "mensaje": null,
+          "expiraEn": {
+            "$date": "2026-12-03T15:00:00Z"
+          },
+          "estado": "aceptada"
+        }
+      ],
+      "historialEstados": [
+        {
+          "estado": "solicitada",
+          "fecha": {
+            "$date": "2026-12-02T15:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": "Orden creada"
+        },
+        {
+          "estado": "cotizada",
+          "fecha": {
+            "$date": "2026-12-02T16:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000002"
+          },
+          "nota": null
+        },
+        {
+          "estado": "aceptada",
+          "fecha": {
+            "$date": "2026-12-02T17:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": null
+        },
+        {
+          "estado": "agendada",
+          "fecha": {
+            "$date": "2026-12-02T17:05:00Z"
+          },
+          "actor": "sistema",
+          "nota": null
+        },
+        {
+          "estado": "en_camino",
+          "fecha": {
+            "$date": "2026-12-05T13:40:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000002"
+          },
+          "nota": null
+        },
+        {
+          "estado": "en_ejecucion",
+          "fecha": {
+            "$date": "2026-12-05T14:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000002"
+          },
+          "nota": null
+        },
+        {
+          "estado": "finalizada",
+          "fecha": {
+            "$date": "2026-12-05T15:50:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000002"
+          },
+          "nota": null
+        },
+        {
+          "estado": "pagada",
+          "fecha": {
+            "$date": "2026-12-05T16:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": null
+        }
+      ],
+      "adicionales": [],
+      "verificacion": {
+        "inicioConfirmadoEn": {
+          "$date": "2026-12-05T14:00:00Z"
+        },
+        "finConfirmadoEn": {
+          "$date": "2026-12-05T15:50:00Z"
+        }
+      },
+      "factura": {
+        "numero": "F-2026-000124",
+        "fechaEmision": {
+          "$date": "2026-12-05T15:55:00Z"
+        },
+        "mes": "2026-12",
+        "valorBase": 3000,
+        "adicionales": [],
+        "comision": {
+          "porcentaje": 10,
+          "valor": 300
+        },
+        "valorTotal": 3000,
+        "valorNeto": 2700,
+        "estado": "pagada",
+        "pago": {
+          "fecha": {
+            "$date": "2026-12-05T16:00:00Z"
+          },
+          "metodo": "simulado",
+          "referencia": "PAY-8892"
+        },
+        "reembolsos": []
+      },
+      "reclamos": [],
+      "cancelacion": {
+        "quien": null,
+        "fecha": null,
+        "razon": null,
+        "penalizacion": 0
+      },
+      "calificacion": null,
+      "moderacion": {
+        "estado": "limpia",
+        "motivo": null
+      }
+    },
+    {
+      "_id": {
+        "$oid": "674d00000000000000000003"
+      },
+      "cliente": {
+        "$oid": "674c00000000000000000003"
+      },
+      "servicio": {
+        "$oid": "674b00000000000000000001"
+      },
+      "prestador": null,
+      "franja": null,
+      "estado": "cancelada",
+      "snapshot": {
+        "nombreCliente": "Laura Gómez",
+        "nombrePrestador": null,
+        "nombreServicio": "Reparación de Computadoras",
+        "categoria": "Electrónica",
+        "modalidad": "domicilio",
+        "zona": "Colombia, Tulua, Centro",
+        "tarifa": 5000,
+        "inusual": false
+      },
+      "descripcionSolicitud": "Formatear portátil",
+      "fechaSolicitud": {
+        "$date": "2026-12-06T15:00:00Z"
+      },
+      "cotizaciones": [],
+      "historialEstados": [
+        {
+          "estado": "solicitada",
+          "fecha": {
+            "$date": "2026-12-06T15:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": "Orden creada"
+        },
+        {
+          "estado": "cancelada",
+          "fecha": {
+            "$date": "2026-12-07T15:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": null
+        }
+      ],
+      "adicionales": [],
+      "verificacion": {
+        "inicioConfirmadoEn": null,
+        "finConfirmadoEn": null
+      },
+      "factura": null,
+      "reclamos": [],
+      "cancelacion": {
+        "quien": {
+          "$oid": "674c00000000000000000003"
+        },
+        "fecha": {
+          "$date": "2026-12-07T15:00:00Z"
+        },
+        "razon": "Ya no lo necesita",
+        "horasAnticipacion": null,
+        "porcentajePenalizacion": 0,
+        "penalizacion": 0
+      },
+      "calificacion": null,
+      "moderacion": {
+        "estado": "limpia",
+        "motivo": null
+      }
+    },
+    {
+      "_id": {
+        "$oid": "674d00000000000000000004"
+      },
+      "cliente": {
+        "$oid": "674c00000000000000000003"
+      },
+      "servicio": {
+        "$oid": "674b00000000000000000003"
+      },
+      "prestador": null,
+      "franja": null,
+      "estado": "cotizada",
+      "snapshot": {
+        "nombreCliente": "Laura Gómez",
+        "nombrePrestador": null,
+        "nombreServicio": "Llorón profesional para funerales",
+        "categoria": "Eventos y servicios inusuales",
+        "modalidad": "local",
+        "zona": "Colombia, Tulua, Centro",
+        "tarifa": null,
+        "inusual": true
+      },
+      "descripcionSolicitud": "Acompañamiento en ceremonia",
+      "fechaSolicitud": {
+        "$date": "2026-12-12T13:00:00Z"
+      },
+      "cotizaciones": [
+        {
+          "_id": {
+            "$oid": "674100000000000000000004"
+          },
+          "prestador": {
+            "$oid": "674c00000000000000000004"
+          },
+          "valor": 80000,
+          "mensaje": "Disponible",
+          "expiraEn": {
+            "$date": "2026-12-13T14:00:00Z"
+          },
+          "estado": "pendiente"
+        },
+        {
+          "_id": {
+            "$oid": "674100000000000000000005"
+          },
+          "prestador": {
+            "$oid": "674c00000000000000000004"
+          },
+          "valor": 90000,
+          "mensaje": "Oferta anterior",
+          "expiraEn": {
+            "$date": "2026-12-12T13:30:00Z"
+          },
+          "estado": "expirada"
+        }
+      ],
+      "historialEstados": [
+        {
+          "estado": "solicitada",
+          "fecha": {
+            "$date": "2026-12-12T13:00:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000003"
+          },
+          "nota": "Orden creada"
+        },
+        {
+          "estado": "cotizada",
+          "fecha": {
+            "$date": "2026-12-12T13:10:00Z"
+          },
+          "actor": {
+            "$oid": "674c00000000000000000004"
+          },
+          "nota": null
+        }
+      ],
+      "adicionales": [],
+      "verificacion": {
+        "inicioConfirmadoEn": null,
+        "finConfirmadoEn": null
+      },
+      "factura": null,
+      "reclamos": [],
+      "cancelacion": {
+        "quien": null,
+        "fecha": null,
+        "razon": null,
+        "penalizacion": 0
+      },
+      "calificacion": null,
+      "moderacion": {
+        "estado": "limpia",
+        "motivo": null
+      }
+    }
+  ],
+  "liquidaciones": [
+    {
+      "_id": {
+        "$oid": "674300000000000000000001"
+      },
+      "prestador": {
+        "$oid": "674c00000000000000000002"
+      },
+      "nombrePrestador": "Maria Torres",
+      "periodo": {
+        "desde": {
+          "$date": "2026-12-01T00:00:00Z"
+        },
+        "hasta": {
+          "$date": "2026-12-10T00:00:00Z"
+        }
+      },
+      "lineas": [
+        {
+          "orden": {
+            "$oid": "674d00000000000000000001"
+          },
+          "servicio": "Reparación de Computadoras",
+          "fechaPago": {
+            "$date": "2026-12-01T21:40:00Z"
+          },
+          "valorTotal": 6000,
+          "comision": 600,
+          "reembolso": 1000,
+          "neto": 4400
+        },
+        {
+          "orden": {
+            "$oid": "674d00000000000000000002"
+          },
+          "servicio": "Limpieza de Alfombras",
+          "fechaPago": {
+            "$date": "2026-12-05T16:00:00Z"
+          },
+          "valorTotal": 3000,
+          "comision": 300,
+          "reembolso": 0,
+          "neto": 2700
+        }
+      ],
+      "totales": {
+        "ordenes": 2,
+        "bruto": 9000,
+        "comision": 900,
+        "reembolsos": 1000,
+        "neto": 7100
+      },
+      "estado": "pendiente",
+      "generadaEn": {
+        "$date": "2026-12-11T05:05:00Z"
+      },
+      "pagadaEn": null
+    }
+  ]
+}
