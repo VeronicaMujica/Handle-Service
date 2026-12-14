@@ -95,8 +95,16 @@ const perfilPrestadorSchema = new Schema(
     descripcion: { type: String, trim: true },
     estado: {
       type: String,
-      enum: ['pendiente', 'verificado', 'suspendido'],
+      enum: ['pendiente', 'verificado', 'suspendido', 'activo'],
       default: 'pendiente',
+    },
+    // Nuevo en el formato de colecciones: horario base del prestador (ej. { "lunes-viernes": "08:00-18:00" }).
+    horarioBase: { type: Schema.Types.Mixed },
+    // Nuevo en el formato de colecciones: verificacion de antecedentes del prestador.
+    verificacion: {
+      nivel: { type: Number, min: 1 },
+      antecedentes: { type: Boolean, default: false },
+      fechaVencimiento: { type: Date },
     },
   },
   { _id: false, toJSON: { virtuals: true }, toObject: { virtuals: true } }

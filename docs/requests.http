@@ -201,6 +201,32 @@ Authorization: Bearer {{token}}
 GET {{base}}/ordenes/{{ordenId}}
 Authorization: Bearer {{token}}
 
+### ---------- LIQUIDACIONES ----------
+### Listar liquidaciones (filtros opcionales: prestador, estado)
+GET {{base}}/liquidaciones?prestador={{prestadorId}}&estado=pendiente
+Authorization: Bearer {{token}}
+
+### Generar una liquidacion (el propio prestador o un admin)
+POST {{base}}/liquidaciones
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{
+  "prestador": "{{prestadorId}}",
+  "periodo": { "desde": "2026-12-01", "hasta": "2026-12-10" },
+  "lineas": [
+    { "orden": "{{ordenId}}", "servicio": "Paseador de iguanas", "fechaPago": "2026-12-05T16:00:00Z", "valorTotal": 70000, "comision": 7000, "reembolso": 0, "neto": 63000 }
+  ],
+  "totales": { "ordenes": 1, "bruto": 70000, "comision": 7000, "reembolsos": 0, "neto": 63000 }
+}
+
+###
+@liquidacionId = PEGAR_ID_AQUI
+
+### Ver una liquidacion
+GET {{base}}/liquidaciones/{{liquidacionId}}
+Authorization: Bearer {{token}}
+
 ### ---------- REPORTES ----------
 ### RP-02: ranking de prestadores (requiere token de admin)
 GET {{base}}/reportes/ranking-prestadores?limite=10
@@ -208,6 +234,31 @@ Authorization: Bearer {{token}}
 
 ### Con filtros
 GET {{base}}/reportes/ranking-prestadores?zona=Chapinero&minCalificacion=4
+Authorization: Bearer {{token}}
+
+### Reportes de negocio (todos requieren token de admin)
+### 1. Cobertura: cupos libres por servicio y zona + demanda sin cupos
+GET {{base}}/reportes/cobertura?dias=7
+Authorization: Bearer {{token}}
+
+### 2. Ingresos y comisiones (filtros: categoria, modalidad, zona, desde, hasta)
+GET {{base}}/reportes/ingresos?categoria=Electrónica&desde=2026-12-01&hasta=2026-12-31
+Authorization: Bearer {{token}}
+
+### 3. Servicios más contratados (desde y hasta son obligatorios)
+GET {{base}}/reportes/servicios-mas-contratados?desde=2026-12-01&hasta=2026-12-31
+Authorization: Bearer {{token}}
+
+### 4. Prestadores con servicios, tarifas, calificación y zonas
+GET {{base}}/reportes/prestadores-tarifas?estado=activo&zona=Chapinero
+Authorization: Bearer {{token}}
+
+### 5. Disponibilidad de un servicio agrupada por zona (las remotas en "remoto")
+GET {{base}}/reportes/disponibilidad/{{servicioId}}
+Authorization: Bearer {{token}}
+
+### 6. Caracterización por idioma, habilidad y ciudad
+GET {{base}}/reportes/caracterizacion?idioma=portugués&habilidad=pc&ciudad=Cali
 Authorization: Bearer {{token}}
 
 ### ---------- DISPONIBILIDAD ----------
